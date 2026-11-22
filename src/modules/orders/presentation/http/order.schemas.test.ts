@@ -21,6 +21,15 @@ describe('order list period validation', () => {
 });
 
 describe('order creation schemas', () => {
+  it('accepts customer notes in a public order and rejects ones over 200 chars', () => {
+    const base = {
+      customer: { name: 'Juan', phone: '6681234567' },
+      items: [{ productId: 'p1', quantity: 1 }],
+    };
+    expect(createOrderSchema.safeParse({ ...base, notes: 'Sin cebolla' }).success).toBe(true);
+    expect(createOrderSchema.safeParse({ ...base, notes: 'x'.repeat(201) }).success).toBe(false);
+  });
+
   it('accepts the public snake_case payment method', () => {
     const parsed = createOrderSchema.safeParse({
       customer: { name: 'Juan', phone: '6681234567' },
