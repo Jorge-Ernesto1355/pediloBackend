@@ -32,6 +32,19 @@ export type DeliveryUpdatedEvent = {
   updatedAt: string;
 };
 
+/**
+ * Cambió algo del servicio en mesa (llamada al mesero, cambio de mesa, solicitud de cambio).
+ * El panel vuelve a leer mesas y comanda; nunca lleva datos de comensales.
+ */
+export type TablesUpdatedEvent = {
+  eventId: string;
+  type: 'tables_updated';
+  restaurantId: string;
+  reason: 'call' | 'move' | 'move_request' | 'closed' | 'order_cancelled';
+  tableIds: string[];
+  updatedAt: string;
+};
+
 type Connection = {
   id: string;
   userId: string;
@@ -170,6 +183,30 @@ export class OrderEventHub {
       updatedAt: (input.updatedAt ?? new Date()).toISOString(),
     };
     const frame = `id: ${event.eventId}\nevent: delivery_updated\ndata: ${JSON.stringify(event)}\n\n`;
+    let delivered = 0;
+    for (const connection of connections.values()) {
+      if (!this.write(connection, frame)) this.drop(connection);
+      else delivered += 1;
+    }
+    return delivered;
+  }
+
+  publishTablesUpdated(input: {
+    businessId: string;
+    reason: TablesUpdatedEvent['reason'];
+    tableIds: string[];
+  }): number {
+    const connections = this.connectionsByRestaurant.get(input.businessId);
+    if (!connections?.size) return 0;
+    const event: TablesUpdatedEvent = {
+      eventId: randomUUID(),
+      type: 'tables_updated',
+      restaurantId: input.businessId,
+      reason: input.reason,
+      tableIds: input.tableIds,
+      updatedAt: new Date().toISOString(),
+    };
+    const frame = `id: ${event.eventId}\nevent: tables_updated\ndata: ${JSON.stringify(event)}\n\n`;
     let delivered = 0;
     for (const connection of connections.values()) {
       if (!this.write(connection, frame)) this.drop(connection);

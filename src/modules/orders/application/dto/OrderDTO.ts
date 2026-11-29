@@ -39,6 +39,8 @@ export interface CreateOrderDTO {
   loyalty?: { cardToken: string; rewardId: string; expectedDiscount: number };
   /** Pedido del restaurante ("Nueva orden"): premio del cliente elegido a aplicar. */
   loyaltyRewardId?: string;
+  /** Pedido del mesero para una mesa: entra ya aceptado a la cuenta abierta de la mesa. */
+  tableId?: string;
 }
 export interface ListOrdersDTO {
   businessId: string;
@@ -48,6 +50,13 @@ export interface ListOrdersDTO {
   page: number;
   limit: number;
   summary?: boolean;
+  /** Pedidos de una cuenta de mesa (detalle de la mesa en el panel). */
+  tableSessionId?: string;
+  /**
+   * Comanda: junta en una sola tarjeta todos los pedidos (rondas) de una cuenta de mesa.
+   * Solo aplica sin filtro de estado o con Por aceptar / Pendientes / En preparación / Listas.
+   */
+  groupTables?: boolean;
 }
 
 export interface UpdateOrderDTO {

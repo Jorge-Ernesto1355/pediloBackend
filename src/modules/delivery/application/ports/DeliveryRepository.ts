@@ -3,7 +3,14 @@ import type { DeliveryMoney } from '../../domain/deliveryMoney.js';
 import type { DeliveryFailureReason, DeliveryStatus } from '../../domain/deliveryStateMachine.js';
 
 export type DeliveryOrderStatus =
-  'PENDING' | 'PREPARING' | 'READY' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
+  | 'PENDING'
+  | 'PREPARING'
+  | 'READY'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  | 'PENDING_APPROVAL'
+  | 'REJECTED';
 
 export interface DeliveryRecord extends DeliveryMoney {
   id: string;

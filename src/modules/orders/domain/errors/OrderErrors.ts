@@ -30,6 +30,12 @@ export class OrderInvalidStatusTransitionError extends AppError {
     super(`Order cannot change from ${from} to ${to}`, 409, 'ORDER_INVALID_STATUS_TRANSITION');
   }
 }
+/** La cuenta de la mesa ya se cerró (se cobró): sus pedidos ya no se pueden cancelar. */
+export class OrderTableSessionClosedError extends AppError {
+  constructor() {
+    super('The table account is already closed', 409, 'ORDER_TABLE_SESSION_CLOSED');
+  }
+}
 export class OrderNotEditableError extends AppError {
   constructor(status: string) {
     super(`Order cannot be edited while it is ${status}`, 409, 'ORDER_NOT_EDITABLE');
@@ -78,5 +84,12 @@ export class OrderTransferUnavailableError extends AppError {
       400,
       'PAYMENT_CARD_UNAVAILABLE',
     );
+  }
+}
+
+/** Un pedido de mesa se sirve en la mesa: no cambia a "para llevar". */
+export class OrderTableFulfillmentLockedError extends AppError {
+  constructor() {
+    super('Un pedido de mesa es para comer aquí.', 409, 'ORDER_TABLE_FULFILLMENT_LOCKED');
   }
 }
