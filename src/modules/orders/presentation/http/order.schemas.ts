@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { phoneSchema } from '@/shared/validation/phone.js';
 export const orderIdSchema = z.object({ orderId: z.string().trim().min(1) });
 export const businessIdSchema = z.object({ businessId: z.string().trim().min(1) });
-const itemSchema = z
+export const orderItemSchema = z
   .object({
     productId: z.string().trim().min(1),
     quantity: z.number().int().min(1).max(100),
@@ -35,7 +35,7 @@ const deliveryAddressSchema = z
 export const createOrderSchema = z
   .object({
     customer: z.object({ name: z.string().trim().min(1).max(20), phone: phoneSchema }).strict(),
-    items: z.array(itemSchema).min(1).max(100),
+    items: z.array(orderItemSchema).min(1).max(100),
     fulfillmentType: z.enum(['DINE_IN', 'PICKUP', 'DELIVERY']).optional(),
     // Notas del cliente del checkout público (el front limita a 200 caracteres).
     notes: z.string().trim().max(200).nullable().optional(),
@@ -87,14 +87,23 @@ export const createRestaurantOrderSchema = z
   .object({
     customerName: z.string().trim().min(1).max(120).nullable().optional(),
     customerPhone: phoneSchema.nullable().optional(),
-    items: z.array(itemSchema).min(1).max(100),
+    items: z.array(orderItemSchema).min(1).max(100),
     fulfillmentType: z.enum(['DINE_IN', 'PICKUP']).optional(),
     notes: z.string().trim().max(200).nullable().optional(),
     /** "Aplicar premio": premio disponible del cliente del pedido (por teléfono). */
     loyaltyRewardId: z.string().trim().min(1).max(128).optional(),
+    /** Pedido del mesero para una mesa: entra aceptado a la cuenta de la mesa. */
+    tableId: z.string().trim().min(1).max(128).optional(),
   })
   .strict()
   .superRefine((value, context) => {
+    if (value.tableId && value.fulfillmentType === 'PICKUP') {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['fulfillmentType'],
+        message: 'Un pedido de mesa es para comer aquí.',
+      });
+    }
     if (value.loyaltyRewardId && !value.customerPhone) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -106,9 +115,21 @@ export const createRestaurantOrderSchema = z
 export const orderStatusSchema = z
   .object({
     status: z.enum(['PENDING', 'PREPARING', 'READY', 'CANCELLED']),
+    // Solo al cancelar: motivo opcional (p. ej. el mesero quita el pedido de la cuenta).
+    reason: z
+      .string()
+      .trim()
+      .max(200, 'El motivo puede tener hasta 200 caracteres.')
+      .transform((value) => value || null)
+      .nullable()
+      .optional(),
   })
-  .strict();
-const updateItemSchema = itemSchema
+  .strict()
+  .refine((value) => value.reason == null || value.status === 'CANCELLED', {
+    path: ['reason'],
+    message: 'El motivo solo aplica al cancelar.',
+  });
+const updateItemSchema = orderItemSchema
   .extend({ id: z.string().trim().min(1).optional() })
   .omit({ expectedUnitPrice: true, expected_unit_price: true });
 export const updateOrderSchema = z
@@ -124,7 +145,22 @@ export const orderListSchema = z
   .object({
     period: z.enum(['today', '7d', '30d', 'lastMonth']).optional(),
     status: z
-      .enum(['PENDING', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'])
+      .enum([
+        'PENDING',
+        'PREPARING',
+        'READY',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'CANCELLED',
+        'PENDING_APPROVAL',
+        'REJECTED',
+      ])
+      .optional(),
+    tableSessionId: z.string().trim().min(1).max(128).optional(),
+    // No z.coerce.boolean(): "false" se volvería true.
+    groupTables: z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
       .optional(),
     search: z
       .string()
@@ -135,5 +171,17 @@ export const orderListSchema = z
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
     summary: z.coerce.boolean().default(false),
+  })
+  .strict();
+
+export const rejectOrderSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .max(200, 'El motivo puede tener hasta 200 caracteres.')
+      .transform((value) => value || null)
+      .nullable()
+      .optional(),
   })
   .strict();

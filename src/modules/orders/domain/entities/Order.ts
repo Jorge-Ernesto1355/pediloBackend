@@ -1,5 +1,14 @@
 export type OrderStatus =
-  'PENDING' | 'PREPARING' | 'READY' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
+  | 'PENDING'
+  | 'PREPARING'
+  | 'READY'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  /** Pedido por QR de mesa esperando que el mesero lo acepte (no va a cocina). */
+  | 'PENDING_APPROVAL'
+  /** Pedido por QR de mesa rechazado por el mesero (no suma a la cuenta). */
+  | 'REJECTED';
 export type OrderSource = 'PUBLIC' | 'RESTAURANT';
 export type OrderFulfillmentType = 'DINE_IN' | 'PICKUP' | 'DELIVERY';
 export type OrderPaymentMethod = 'CASH' | 'TRANSFER';
@@ -72,6 +81,19 @@ export interface OrderProps {
    * la llave de su tarjeta para guardarla en el navegador. Nunca para clientes existentes.
    */
   loyaltyCardToken?: string;
+  /** Mesa donde se sirve el pedido (servicio en mesa); null en pedidos normales. */
+  table?: { id: string; number: number } | null;
+  /** Cuenta de mesa a la que suma el pedido (si ya fue aceptado). */
+  tableSessionId?: string | null;
+  /** Comensal anónimo que lo pidió por QR (agrupa pedidos al mover parte de una cuenta). */
+  dinerSessionId?: string | null;
+  approvedAt?: Date | null;
+  rejectedAt?: Date | null;
+  /** Motivo opcional que dio el mesero al rechazar (lo ve el comensal). */
+  rejectedReason?: string | null;
+  cancelledAt?: Date | null;
+  /** Motivo opcional que dio el personal al cancelar (p. ej. al quitarlo de la cuenta). */
+  cancelledReason?: string | null;
 }
 
 export interface OrderLoyaltyReward {

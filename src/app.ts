@@ -43,6 +43,11 @@ import {
   loyaltyRouter,
   publicLoyaltyRouter,
 } from './modules/loyalty/presentation/http/loyalty.routes.js';
+import { hoursRouter } from './modules/hours/presentation/http/hours.routes.js';
+import {
+  publicTablesRouter,
+  tablesRouter,
+} from './modules/tables/presentation/http/tables.routes.js';
 import {
   googleReviewRouter,
   googleReviewTrackingRouter,
@@ -86,6 +91,8 @@ export function createApp() {
   app.use('/api/v1/businesses', deliverySettingsRouter);
   app.use('/api/v1/businesses', deliveryDispatchRouter);
   app.use('/api/v1/businesses', loyaltyRouter);
+  app.use('/api/v1/businesses', tablesRouter);
+  app.use('/api/v1/businesses', hoursRouter);
   app.use('/api/v1/businesses', paymentCardRouter);
   app.use('/api/v1/businesses', storeVisitRouter);
   app.use('/api/v1/businesses', googleReviewRouter);
@@ -109,6 +116,7 @@ export function createApp() {
   app.use('/api/v1/public', publicDeliveryRouter);
   app.use('/api/v1/public', publicDeliveryDispatchRouter);
   app.use('/api/v1/public', publicLoyaltyRouter);
+  app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);
   app.use('/api/v1/analytics', analyticsRouter);

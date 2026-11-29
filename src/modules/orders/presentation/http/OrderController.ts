@@ -6,6 +6,10 @@ import { GetOrder } from '../../application/useCases/GetOrder.js';
 import { ListOrders } from '../../application/useCases/ListOrders.js';
 import { UpdateOrderStatus } from '../../application/useCases/UpdateOrderStatus.js';
 import { UpdateOrder } from '../../application/useCases/UpdateOrder.js';
+import type {
+  ApproveTableOrder,
+  RejectTableOrder,
+} from '../../application/useCases/DecideTableOrder.js';
 import type { OrderStatusTimings } from '../../application/ports/OrderRepository.js';
 import {
   businessIdSchema,
@@ -14,6 +18,7 @@ import {
   orderIdSchema,
   orderListSchema,
   orderStatusSchema,
+  rejectOrderSchema,
   updateOrderSchema,
 } from './order.schemas.js';
 
@@ -25,7 +30,27 @@ export class OrderController {
     private readonly listOrders: ListOrders,
     private readonly updateOrderStatus: UpdateOrderStatus,
     private readonly updateOrder: UpdateOrder,
+    private readonly approveTableOrder: ApproveTableOrder,
+    private readonly rejectTableOrder: RejectTableOrder,
   ) {}
+  approve = (req: Request, res: Response) => {
+    const params = orderIdSchema.safeParse(req.params);
+    if (!params.success) return bad(res, params.error);
+    return this.approveTableOrder
+      .execute(req.user!.id, params.data.orderId)
+      .then((order) => res.json({ order }))
+      .catch((error) => handle(res, error));
+  };
+  reject = (req: Request, res: Response) => {
+    const params = orderIdSchema.safeParse(req.params);
+    const body = rejectOrderSchema.safeParse(req.body ?? {});
+    if (!params.success) return bad(res, params.error);
+    if (!body.success) return bad(res, body.error);
+    return this.rejectTableOrder
+      .execute(req.user!.id, params.data.orderId, body.data.reason ?? null)
+      .then((order) => res.json({ order }))
+      .catch((error) => handle(res, error));
+  };
   create = (req: Request, res: Response) => {
     const params = businessIdSchema.safeParse(req.params);
     const body = createOrderSchema.safeParse(req.body);
@@ -68,6 +93,7 @@ export class OrderController {
           fulfillmentType: body.data.fulfillmentType,
           notes: body.data.notes,
           loyaltyRewardId: body.data.loyaltyRewardId,
+          tableId: body.data.tableId,
         },
         idempotencyKey,
       )
@@ -89,7 +115,7 @@ export class OrderController {
     if (!query.success) return bad(res, query.error);
     return this.listOrders
       .execute(req.user!.id, { businessId: params.data.businessId, ...query.data })
-      .then(({ orders, total }) =>
+      .then(({ orders, total, entries }) =>
         res.json({
           orders: query.data.summary
             ? orders.map((order) => {
@@ -105,6 +131,7 @@ export class OrderController {
           page: query.data.page,
           limit: query.data.limit,
           total,
+          ...(entries ? { entries } : {}),
         }),
       )
       .catch((error) => handle(res, error));
@@ -132,7 +159,9 @@ export class OrderController {
       );
     };
     return this.updateOrderStatus
-      .execute(req.user!.id, params.data.orderId, body.data.status, timings)
+      .execute(req.user!.id, params.data.orderId, body.data.status, timings, {
+        cancelReason: body.data.reason ?? null,
+      })
       .then((order) => {
         sendTimings();
         return res.json({ order });

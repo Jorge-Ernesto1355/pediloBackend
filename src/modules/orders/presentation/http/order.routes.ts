@@ -8,6 +8,10 @@ import { GetOrder } from '../../application/useCases/GetOrder.js';
 import { ListOrders } from '../../application/useCases/ListOrders.js';
 import { UpdateOrderStatus } from '../../application/useCases/UpdateOrderStatus.js';
 import { UpdateOrder } from '../../application/useCases/UpdateOrder.js';
+import {
+  ApproveTableOrder,
+  RejectTableOrder,
+} from '../../application/useCases/DecideTableOrder.js';
 import { PrismaOrderRepository } from '../../infrastructure/persistence/PrismaOrderRepository.js';
 import { OrderController } from './OrderController.js';
 const repository = new PrismaOrderRepository(prisma);
@@ -18,6 +22,8 @@ const controller = new OrderController(
   new ListOrders(repository),
   new UpdateOrderStatus(repository),
   new UpdateOrder(repository),
+  new ApproveTableOrder(repository),
+  new RejectTableOrder(repository),
 );
 const requireAuth = createRequireAuth(authProvider);
 export const publicOrderRouter = Router();
@@ -32,3 +38,6 @@ orderRouter.get('/:businessId/orders', requireAuth, controller.list);
 orderRouter.get('/orders/:orderId', requireAuth, controller.get);
 orderRouter.patch('/orders/:orderId/status', requireAuth, controller.updateStatus);
 orderRouter.patch('/orders/:orderId', requireAuth, controller.update);
+// Pedidos por QR de mesa: aceptar (entra a la comanda) o rechazar (con motivo opcional).
+orderRouter.post('/orders/:orderId/approve', requireAuth, controller.approve);
+orderRouter.post('/orders/:orderId/reject', requireAuth, controller.reject);

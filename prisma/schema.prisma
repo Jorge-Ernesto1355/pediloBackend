@@ -166,6 +166,12 @@ model Business {
   loyaltyCards       LoyaltyCard[]
   loyaltyStamps      LoyaltyStamp[]
   loyaltyRewards     LoyaltyReward[]
+  diningTables       DiningTable[]
+  tableSessions      TableSession[]
+  dinerSessions      DinerSession[]
+  tableCalls         TableCall[]
+  tableMoves         TableMove[]
+  tableMoveRequests  TableMoveRequest[]
 }
 
 model BusinessSlugHistory {
@@ -264,6 +270,9 @@ model BusinessSettings {
   deliveryEnabled   Boolean  @default(false)
   maxDeliveryKm     Decimal? @db.Decimal(5, 2)
   deliveryFeeConfig Json?
+
+  // Mesas: si es true, el comensal no puede abrir la cuenta con su pedido (el mesero la activa).
+  tableActivationRequired Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -570,6 +579,23 @@ model Order {
   loyaltyRewardId       String?
   loyaltyDiscountAmount Decimal @default(0) @db.Decimal(10, 2)
 
+  // Servicio en mesa. tableId es una copia histórica (la mesa donde se sirve el pedido; cambia
+  // si se mueve la cuenta). tableSessionId es la cuenta abierta a la que suma. Pedidos del QR
+  // nacen en PENDING_APPROVAL; aceptados o rechazados guardan quién y cuándo.
+  tableId           String?
+  tableSessionId    String?
+  dinerSessionId    String?
+  approvedAt        DateTime?
+  approvedByUserId  String?
+  rejectedAt        DateTime?
+  rejectedByUserId  String?
+  rejectedReason    String?   @db.VarChar(200)
+  // Cancelación hecha por el personal (p. ej. el mesero quita un pedido de la cuenta de una
+  // mesa): quién, cuándo y motivo opcional. Los pedidos cancelados no suman a la cuenta.
+  cancelledAt       DateTime?
+  cancelledByUserId String?
+  cancelledReason   String?   @db.VarChar(200)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -585,6 +611,9 @@ model Order {
   loyaltyReward    LoyaltyReward?       @relation("OrderLoyaltyReward", fields: [loyaltyRewardId], references: [id], onDelete: SetNull)
   redeemedReward   LoyaltyReward?       @relation("LoyaltyRewardRedeemedOrder")
   loyaltyStamps    LoyaltyStamp[]
+  table            DiningTable?         @relation(fields: [tableId], references: [id], onDelete: SetNull)
+  tableSession     TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
+  dinerSession     DinerSession?        @relation(fields: [dinerSessionId], references: [id], onDelete: SetNull)
 
   @@unique([businessId, orderNumber])
   @@unique([businessId, idempotencyKey])
@@ -592,6 +621,9 @@ model Order {
   @@index([businessId, createdAt])
   @@index([businessId, status, createdAt])
   @@index([loyaltyRewardId])
+  @@index([tableSessionId, status])
+  @@index([dinerSessionId, status])
+  @@index([tableId])
 }
 
 model OrderModification {
@@ -617,6 +649,10 @@ enum OrderStatus {
   OUT_FOR_DELIVERY
   DELIVERED
   CANCELLED
+  /// Pedido por QR de mesa esperando que el mesero lo acepte (todavía no va a cocina).
+  PENDING_APPROVAL
+  /// Pedido por QR de mesa que el mesero rechazó (no suma a la cuenta).
+  REJECTED
 }
 
 enum OrderSource {
@@ -885,7 +921,19 @@ model BusinessSchedule {
   days       Json
   openTime   String
   closeTime  String
+  /// "Cerrar ahora": cierre manual con prioridad sobre el horario (hasta closedUntil, o hasta
+  /// que el dueño reabra si closedUntil es null).
   isClosed   Boolean @default(false)
+
+  // Horario para aceptar pedidos (servicio en mesa). Reversión:
+  // prisma/migrations/20261125090000_add_ordering_hours/down.sql.
+  /// Turnos por día { mon: [{ open: "09:00", close: "15:00" }], … }. null = se usa el horario
+  /// simple (días + openTime/closeTime). Un turno con close <= open termina al día siguiente.
+  shifts           Json?
+  /// Fin del cierre manual ("Cerrar ahora" dura hasta el siguiente turno).
+  closedUntil      DateTime?
+  /// Dejar de aceptar pedidos estos minutos antes del cierre (0–240).
+  lastOrderMinutes Int       @default(0)
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 }
@@ -1194,4 +1242,235 @@ model LoyaltyReward {
   @@index([businessId, status])
   @@index([rewardProductId])
   @@map("loyalty_rewards")
+}
+
+// ─── Mesas (servicio en mesa con QR) ──────────────────────────────────────────
+// Reversión: prisma/migrations/20261124120000_add_dining_tables/down.sql.
+// Restricciones que Prisma no sabe expresar (viven solo en la migración):
+//   - dining_tables_business_number_active_key: UNIQUE parcial ("businessId", "number")
+//     WHERE "archivedAt" IS NULL → el número se puede reutilizar tras eliminar una mesa.
+//   - CHECKs: número 1–999, capacidad 1–20.
+// El token del QR se guarda tal cual (va impreso en la mesa, igual que Business.qrCodeToken);
+// regenerarlo invalida el anterior al instante.
+model DiningTable {
+  id          String    @id @default(cuid())
+  businessId  String
+  number      Int
+  capacity    Int
+  qrToken     String    @unique @db.VarChar(64)
+  qrRotatedAt DateTime?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  business      Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  sessions      TableSession[]
+  dinerSessions DinerSession[]
+  orders        Order[]
+  calls         TableCall[]
+  movesFrom     TableMove[]        @relation("TableMoveFrom")
+  movesTo       TableMove[]        @relation("TableMoveTo")
+  requestsFrom  TableMoveRequest[] @relation("TableMoveRequestFrom")
+  requestsTo    TableMoveRequest[] @relation("TableMoveRequestTo")
+
+  @@index([businessId, archivedAt])
+  @@map("dining_tables")
+}
+
+enum TableSessionStatus {
+  OPEN
+  CLOSED
+}
+
+// Cuenta de una mesa: se abre con el primer pedido (o la abre el mesero) y se cierra al cobrar.
+// Reversión: prisma/migrations/20261124130000_add_table_sessions/down.sql.
+// Restricción que Prisma no sabe expresar (vive solo en la migración):
+//   - table_sessions_one_open_per_table_key: UNIQUE parcial ("tableId") WHERE status = 'OPEN'
+//     → una mesa nunca tiene dos cuentas abiertas.
+model TableSession {
+  id               String             @id @default(cuid())
+  businessId       String
+  tableId          String
+  status           TableSessionStatus @default(OPEN)
+  openedAt         DateTime           @default(now())
+  closedAt         DateTime?
+  closedByUserId   String?
+  /// La abrió un pedido del QR (no el mesero): "Mesa libre: verificar" hasta que la verifiquen.
+  openedByDiner    Boolean            @default(false)
+  verifiedAt       DateTime?
+  verifiedByUserId String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  table         DiningTable    @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  dinerSessions DinerSession[]
+  orders        Order[]
+
+  @@index([businessId, status])
+  @@index([tableId, openedAt])
+  @@map("table_sessions")
+}
+
+// Comensal anónimo que pide desde el QR de una mesa (sin registro, sin nombre ni teléfono).
+// El navegador guarda un token aleatorio; aquí solo se guarda su SHA-256.
+model DinerSession {
+  id             String    @id @default(cuid())
+  businessId     String
+  tableId        String
+  tableSessionId String?
+  tokenHash      String    @unique @db.VarChar(64)
+  createdAt      DateTime  @default(now())
+  lastSeenAt     DateTime  @default(now())
+  revokedAt      DateTime?
+  /// Última vez que el comensal pasó a otra mesa (él mismo o el mesero). null = nunca.
+  movedAt        DateTime?
+
+  business     Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  table        DiningTable        @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  tableSession TableSession?      @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
+  orders       Order[]
+  moveRequests TableMoveRequest[]
+
+  @@index([tableSessionId])
+  @@index([tableId, createdAt])
+  @@map("diner_sessions")
+}
+
+enum TableCallType {
+  WAITER
+  BILL
+}
+
+enum TableCallStatus {
+  PENDING
+  ATTENDED
+}
+
+// "Llamar al mesero" / "Pedir la cuenta" desde la página de la mesa.
+// Reversión: prisma/migrations/20261124140000_add_table_calls_and_moves/down.sql.
+// Restricción solo en la migración: table_calls_one_pending_key, UNIQUE parcial
+// ("tableId", "type") WHERE status = 'PENDING' → una llamada pendiente por mesa y tipo.
+model TableCall {
+  id               String          @id @default(cuid())
+  businessId       String
+  tableId          String
+  tableSessionId   String?
+  dinerSessionId   String?
+  type             TableCallType
+  status           TableCallStatus @default(PENDING)
+  createdAt        DateTime        @default(now())
+  attendedAt       DateTime?
+  attendedByUserId String?
+
+  business Business    @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  table    DiningTable @relation(fields: [tableId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, status, createdAt])
+  @@index([tableId, type, createdAt])
+  @@map("table_calls")
+}
+
+enum TableMoveKind {
+  /// El comensal se cambió (a una mesa libre o con la aprobación del mesero).
+  DINER
+  /// El mesero movió la cuenta completa.
+  STAFF_FULL
+  /// El mesero movió solo algunos pedidos o comensales.
+  STAFF_PARTIAL
+  /// El mesero unió la cuenta con la de una mesa ocupada.
+  STAFF_MERGE
+}
+
+// Registro (historial) de cada cambio de mesa. Nunca se borra.
+model TableMove {
+  id             String        @id @default(cuid())
+  businessId     String
+  fromTableId    String
+  toTableId      String
+  fromSessionId  String?
+  toSessionId    String?
+  kind           TableMoveKind
+  dinerSessionId String?
+  movedByUserId  String?
+  moveRequestId  String?
+  orderIds       Json
+  reason         String?       @db.VarChar(200)
+  createdAt      DateTime      @default(now())
+
+  business  Business    @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  fromTable DiningTable @relation("TableMoveFrom", fields: [fromTableId], references: [id], onDelete: Cascade)
+  toTable   DiningTable @relation("TableMoveTo", fields: [toTableId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@index([fromTableId, createdAt])
+  @@index([toTableId, createdAt])
+  @@index([dinerSessionId])
+  @@map("table_moves")
+}
+
+enum TableMoveRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+// El comensal pide pasarse a una mesa ocupada: el mesero aprueba o rechaza.
+// Restricción solo en la migración: table_move_requests_one_pending_key, UNIQUE parcial
+// ("dinerSessionId") WHERE status = 'PENDING' → una solicitud pendiente por comensal.
+model TableMoveRequest {
+  id              String                 @id @default(cuid())
+  businessId      String
+  fromTableId     String
+  toTableId       String
+  dinerSessionId  String
+  partySize       Int
+  status          TableMoveRequestStatus @default(PENDING)
+  createdAt       DateTime               @default(now())
+  decidedAt       DateTime?
+  decidedByUserId String?
+
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  fromTable    DiningTable  @relation("TableMoveRequestFrom", fields: [fromTableId], references: [id], onDelete: Cascade)
+  toTable      DiningTable  @relation("TableMoveRequestTo", fields: [toTableId], references: [id], onDelete: Cascade)
+  dinerSession DinerSession @relation(fields: [dinerSessionId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, status, createdAt])
+  @@index([fromTableId, status])
+  @@index([toTableId, status])
+  @@map("table_move_requests")
+}
+
+// Limitador persistente de los endpoints públicos de mesa (QR). Contadores de ventana fija;
+// "windowEndsAt" en milisegundos. CHECK "count" >= 0 solo en SQL.
+model RateLimitBucket {
+  key          String @id
+  count        Int
+  windowEndsAt BigInt
+
+  @@index([windowEndsAt])
+  @@map("rate_limit_buckets")
+}
+
+// Bloqueos (vigentes e históricos) del limitador público. La IP se guarda solo como huella HMAC.
+// CHECK "level" BETWEEN 1 AND 3 solo en SQL.
+model RateLimitBlock {
+  id           String   @id @default(cuid())
+  key          String
+  action       String
+  scope        String
+  reason       String
+  level        Int
+  blockedUntil DateTime
+  ipHash       String?
+  businessId   String?
+  tableId      String?
+  createdAt    DateTime @default(now())
+
+  @@index([key, blockedUntil])
+  @@index([key, createdAt])
+  @@index([businessId, createdAt])
+  @@index([createdAt])
+  @@map("rate_limit_blocks")
 }

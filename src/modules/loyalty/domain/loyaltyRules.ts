@@ -9,7 +9,14 @@ import type { LoyaltyRewardStatus, LoyaltyRewardType } from './loyaltyProgram.js
  */
 
 export type LoyaltyOrderStatus =
-  'PENDING' | 'PREPARING' | 'READY' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
+  | 'PENDING'
+  | 'PREPARING'
+  | 'READY'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  | 'PENDING_APPROVAL'
+  | 'REJECTED';
 
 export interface StampableOrder {
   status: LoyaltyOrderStatus;
