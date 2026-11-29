@@ -61,6 +61,7 @@ describe('PrismaOrderRepository customer identity', () => {
     const sequence: string[] = [];
     const tx = {
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
+      inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {
         findMany: vi.fn().mockResolvedValue([
           {
@@ -126,7 +127,12 @@ describe('PrismaOrderRepository customer identity', () => {
                       groupName: 'Productos incluidos',
                       price: 0,
                     },
-                    { name: 'Queso', groupName: 'Extras', price: 5 },
+                    {
+                      name: 'Queso',
+                      groupName: 'Extras',
+                      price: 5,
+                      productOptionId: 'option-1',
+                    },
                   ],
                 },
               }),
@@ -152,6 +158,7 @@ describe('PrismaOrderRepository customer identity', () => {
     };
     const tx = {
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
+      inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {
         findMany: vi.fn().mockResolvedValue([
           {
@@ -169,6 +176,8 @@ describe('PrismaOrderRepository customer identity', () => {
         create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
       },
       customer: {
+        // El cliente ya existía (no recibe llave de tarjeta de lealtad).
+        findUnique: vi.fn().mockResolvedValue({ id: 'customer-1' }),
         upsert: vi.fn().mockResolvedValue({
           id: 'customer-1',
           businessId: 'business-1',
@@ -236,6 +245,7 @@ describe('PrismaOrderRepository customer identity', () => {
     };
     const tx = {
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
+      inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {
         findMany: vi.fn().mockResolvedValue([
           {
