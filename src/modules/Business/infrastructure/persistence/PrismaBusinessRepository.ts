@@ -167,9 +167,15 @@ export class PrismaBusinessRepository implements BusinessRepository {
             where: { businessId: id },
           });
           if (existingSchedule) {
+            // Si el horario simple cambió de verdad, manda él: se descartan los turnos por
+            // día de Ajustes → Horario y pedidos. Guardar el perfil sin tocar horas no los borra.
+            const simpleChanged =
+              JSON.stringify(existingSchedule.days) !== JSON.stringify(scheduleData.days) ||
+              existingSchedule.openTime !== scheduleData.openTime ||
+              existingSchedule.closeTime !== scheduleData.closeTime;
             await transaction.businessSchedule.update({
               where: { id: existingSchedule.id },
-              data: scheduleData,
+              data: simpleChanged ? { ...scheduleData, shifts: Prisma.DbNull } : scheduleData,
             });
           } else {
             const schedule = await transaction.businessSchedule.create({
