@@ -10,6 +10,7 @@ import type {
   ApproveTableOrder,
   RejectTableOrder,
 } from '../../application/useCases/DecideTableOrder.js';
+import type { HandOverOrder } from '../../application/useCases/HandOverOrder.js';
 import type { OrderStatusTimings } from '../../application/ports/OrderRepository.js';
 import {
   businessIdSchema,
@@ -32,7 +33,16 @@ export class OrderController {
     private readonly updateOrder: UpdateOrder,
     private readonly approveTableOrder: ApproveTableOrder,
     private readonly rejectTableOrder: RejectTableOrder,
+    private readonly handOverOrder: HandOverOrder,
   ) {}
+  handOver = (req: Request, res: Response) => {
+    const params = orderIdSchema.safeParse(req.params);
+    if (!params.success) return bad(res, params.error);
+    return this.handOverOrder
+      .execute(req.user!.id, params.data.orderId)
+      .then((order) => res.json({ order: order.toJSON() }))
+      .catch((error) => handle(res, error));
+  };
   approve = (req: Request, res: Response) => {
     const params = orderIdSchema.safeParse(req.params);
     if (!params.success) return bad(res, params.error);

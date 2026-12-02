@@ -8,6 +8,8 @@ export const orderItemSchema = z
     quantity: z.number().int().min(1).max(100),
     optionIds: z.array(z.string().trim().min(1)).max(50).optional(),
     comboChoiceIds: z.array(z.string().trim().min(1)).max(50).optional(),
+    /** "Sin cebolla": ingredientes de la receta del producto que se quitan en este renglón. */
+    removedIngredientIds: z.array(z.string().trim().min(1)).max(50).optional(),
     expectedUnitPrice: z.number().finite().nonnegative().optional(),
     expected_unit_price: z.number().finite().nonnegative().optional(),
   })
@@ -159,6 +161,11 @@ export const orderListSchema = z
     tableSessionId: z.string().trim().min(1).max(128).optional(),
     // No z.coerce.boolean(): "false" se volvería true.
     groupTables: z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
+      .optional(),
+    // Tablero de cocina: solo pedidos activos, del más antiguo al más reciente.
+    kitchen: z
       .enum(['true', 'false'])
       .transform((value) => value === 'true')
       .optional(),

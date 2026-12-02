@@ -116,6 +116,11 @@ export interface OrderRepository {
   cancelByDiner(dinerSessionId: string, orderId: string): Promise<OrderStatusUpdate>;
   /** PENDING_APPROVAL → PENDING (entra a la comanda). Registra quién y cuándo. */
   approve(ownerUserId: string, orderId: string): Promise<OrderStatusUpdate | null>;
+  /**
+   * Tablero de cocina, "Entregar pedido": marca un pedido READY (no a domicilio) como
+   * entregado. El estado no cambia. Idempotente: entregarlo otra vez devuelve el mismo pedido.
+   */
+  handOver(ownerUserId: string, orderId: string): Promise<Order | null>;
   /** PENDING_APPROVAL → REJECTED con motivo opcional. Registra quién y cuándo. */
   reject(
     ownerUserId: string,

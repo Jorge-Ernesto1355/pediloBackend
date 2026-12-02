@@ -26,6 +26,10 @@ export interface OrderItemOptionProps {
   groupName?: string | null;
   price: number;
 }
+export interface OrderItemRemovedIngredientProps {
+  ingredientId: string;
+  name: string;
+}
 export interface OrderItemProps {
   id: string;
   productId: string;
@@ -39,6 +43,8 @@ export interface OrderItemProps {
   quantity: number;
   subtotal: number;
   options: OrderItemOptionProps[];
+  /** "Sin cebolla": ingredientes de la receta que el cliente pidió quitar. */
+  removedIngredients: OrderItemRemovedIngredientProps[];
 }
 export interface OrderProps {
   id: string;
@@ -94,6 +100,8 @@ export interface OrderProps {
   cancelledAt?: Date | null;
   /** Motivo opcional que dio el personal al cancelar (p. ej. al quitarlo de la cuenta). */
   cancelledReason?: string | null;
+  /** Tablero de cocina: cuándo se entregó al cliente (el pedido sigue READY). */
+  handedOverAt?: Date | null;
 }
 
 export interface OrderLoyaltyReward {
@@ -152,6 +160,7 @@ export class Order {
       items: this.props.items.map((item) => ({
         ...item,
         options: item.options.map((option) => ({ ...option })),
+        removedIngredients: item.removedIngredients.map((ingredient) => ({ ...ingredient })),
       })),
       statusHistory: this.props.statusHistory.map((entry) => ({ ...entry })),
     };
