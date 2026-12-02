@@ -43,6 +43,13 @@ describe('diseño de la tarjeta (lista cerrada)', () => {
     expect(loyaltyDesignSchema.safeParse(columns).success).toBe(false);
   });
 
+  it('acepta el ícono de sushi y sigue rechazando íconos fuera de la lista', () => {
+    const base = defaultLoyaltyDesign('X');
+    const withIcon = (icon: string) => ({ ...base, stamp: { ...base.stamp, icon } });
+    expect(loyaltyDesignSchema.safeParse(withIcon('sushi')).success).toBe(true);
+    expect(loyaltyDesignSchema.safeParse(withIcon('bomb')).success).toBe(false);
+  });
+
   it('limita el título a 30 y el subtítulo a 40 caracteres', () => {
     const design = defaultLoyaltyDesign('X');
     design.text.title = 'a'.repeat(31);
