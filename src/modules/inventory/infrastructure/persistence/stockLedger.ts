@@ -273,12 +273,19 @@ async function orderedLinesOf(tx: Tx, orderId: string) {
           productId: true,
           quantity: true,
           options: { select: { productOptionId: true, globalOptionId: true } },
+          removedIngredients: { select: { ingredientId: true } },
         },
       },
     },
   });
   if (!order) return null;
-  return { businessId: order.businessId, lines: order.items as OrderedLine[] };
+  const lines: OrderedLine[] = order.items.map((item) => ({
+    productId: item.productId,
+    quantity: item.quantity,
+    options: item.options,
+    removedIngredientIds: item.removedIngredients.map((removed) => removed.ingredientId),
+  }));
+  return { businessId: order.businessId, lines };
 }
 
 /**

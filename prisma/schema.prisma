@@ -582,19 +582,24 @@ model Order {
   // Servicio en mesa. tableId es una copia histórica (la mesa donde se sirve el pedido; cambia
   // si se mueve la cuenta). tableSessionId es la cuenta abierta a la que suma. Pedidos del QR
   // nacen en PENDING_APPROVAL; aceptados o rechazados guardan quién y cuándo.
-  tableId           String?
-  tableSessionId    String?
-  dinerSessionId    String?
-  approvedAt        DateTime?
-  approvedByUserId  String?
-  rejectedAt        DateTime?
-  rejectedByUserId  String?
-  rejectedReason    String?   @db.VarChar(200)
+  tableId            String?
+  tableSessionId     String?
+  dinerSessionId     String?
+  approvedAt         DateTime?
+  approvedByUserId   String?
+  rejectedAt         DateTime?
+  rejectedByUserId   String?
+  rejectedReason     String?   @db.VarChar(200)
   // Cancelación hecha por el personal (p. ej. el mesero quita un pedido de la cuenta de una
   // mesa): quién, cuándo y motivo opcional. Los pedidos cancelados no suman a la cuenta.
-  cancelledAt       DateTime?
-  cancelledByUserId String?
-  cancelledReason   String?   @db.VarChar(200)
+  cancelledAt        DateTime?
+  cancelledByUserId  String?
+  cancelledReason    String?   @db.VarChar(200)
+  // Tablero de cocina: "Entregar pedido". El pedido sigue READY (ventas, lealtad, cuentas de
+  // mesa e inventario no cambian); solo sale de la vista operativa. Quién y cuándo.
+  // Los pedidos a domicilio no la usan: salen del tablero con el flujo del repartidor.
+  handedOverAt       DateTime?
+  handedOverByUserId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -811,7 +816,8 @@ model OrderItem {
   product  Product   @relation(fields: [productId], references: [id])
   discount Discount? @relation(fields: [discountId], references: [id], onDelete: SetNull)
 
-  options OrderItemOption[]
+  options            OrderItemOption[]
+  removedIngredients OrderItemRemovedIngredient[]
 
   @@index([productId])
   @@index([discountId])
@@ -902,6 +908,21 @@ model OrderItemOption {
   globalOptionId  String?
 
   orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+}
+
+// Ingrediente de la receta del producto que el cliente pidió quitar ("Sin cebolla") en ESTE
+// renglón del pedido. Copia sin FK (como OrderItemOption): archivar el ingrediente o cambiar
+// la receta nunca reescribe el historial. Inventario no descuenta estos ingredientes de la
+// receta del producto cuando el pedido pasa a READY.
+model OrderItemRemovedIngredient {
+  id           String @id @default(cuid())
+  orderItemId  String
+  ingredientId String
+  name         String
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@unique([orderItemId, ingredientId])
 }
 
 model OrderStatusHistory {

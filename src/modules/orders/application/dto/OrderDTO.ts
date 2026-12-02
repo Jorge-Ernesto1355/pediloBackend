@@ -11,6 +11,8 @@ export interface CreateOrderDTO {
     quantity: number;
     optionIds?: string[];
     comboChoiceIds?: string[];
+    /** Ingredientes de la receta del producto que se quitan en este renglón. */
+    removedIngredientIds?: string[];
     expectedUnitPrice?: number;
     expected_unit_price?: number;
   }[];
@@ -57,6 +59,11 @@ export interface ListOrdersDTO {
    * Solo aplica sin filtro de estado o con Por aceptar / Pendientes / En preparación / Listas.
    */
   groupTables?: boolean;
+  /**
+   * Tablero de cocina: pedidos activos (PENDING, PREPARING y READY aún no entregados), del
+   * más antiguo al más reciente. Ignora `status` y `groupTables`.
+   */
+  kitchen?: boolean;
 }
 
 export interface UpdateOrderDTO {
@@ -70,5 +77,7 @@ export interface UpdateOrderDTO {
     quantity: number;
     optionIds?: string[];
     comboChoiceIds?: string[];
+    /** Omitido en un renglón existente: se conservan los ingredientes que ya se quitaron. */
+    removedIngredientIds?: string[];
   }[];
 }

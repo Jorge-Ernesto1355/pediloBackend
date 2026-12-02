@@ -25,6 +25,20 @@ export class OrderInvalidOptionsError extends AppError {
     super('Selected product options are invalid', 400, 'ORDER_INVALID_OPTIONS');
   }
 }
+export class OrderInvalidRemovedIngredientsError extends AppError {
+  constructor(_productId: string) {
+    super(
+      'Removed ingredients must belong to the product recipe',
+      400,
+      'ORDER_INVALID_REMOVED_INGREDIENTS',
+    );
+  }
+}
+export class OrderNotHandOverableError extends AppError {
+  constructor(status: string) {
+    super(`Order in status ${status} cannot be handed over`, 409, 'ORDER_NOT_HANDOVERABLE');
+  }
+}
 export class OrderInvalidStatusTransitionError extends AppError {
   constructor(from: string, to: string) {
     super(`Order cannot change from ${from} to ${to}`, 409, 'ORDER_INVALID_STATUS_TRANSITION');

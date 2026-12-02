@@ -69,6 +69,8 @@ export type OrderedLine = {
   quantity: number;
   /** One entry per selected option occurrence (a repeated option appears repeatedly). */
   options: { productOptionId?: string | null; globalOptionId?: string | null }[];
+  /** Ingredients of the product's own recipe the customer asked to leave out ("Sin cebolla"). */
+  removedIngredientIds?: string[];
 };
 
 export type RecipeBook = {
@@ -83,12 +85,19 @@ export function aggregateRequirements(
   recipes: RecipeBook,
 ): Map<string, number> {
   const totals = new Map<string, number>();
-  const add = (recipe: RecipeLine[] | undefined, times: number) => {
-    for (const { ingredientId, quantity } of recipe ?? [])
+  const add = (recipe: RecipeLine[] | undefined, times: number, skip?: Set<string>) => {
+    for (const { ingredientId, quantity } of recipe ?? []) {
+      if (skip?.has(ingredientId)) continue;
       totals.set(ingredientId, (totals.get(ingredientId) ?? 0) + quantity * times);
+    }
   };
   for (const line of lines) {
-    add(recipes.byProduct.get(line.productId), line.quantity);
+    // Only the product's own recipe honours removals; an extra keeps its full recipe.
+    add(
+      recipes.byProduct.get(line.productId),
+      line.quantity,
+      line.removedIngredientIds?.length ? new Set(line.removedIngredientIds) : undefined,
+    );
     for (const option of line.options) {
       if (option.productOptionId)
         add(recipes.byProductOption.get(option.productOptionId), line.quantity);

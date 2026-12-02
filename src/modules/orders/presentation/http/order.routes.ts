@@ -12,6 +12,7 @@ import {
   ApproveTableOrder,
   RejectTableOrder,
 } from '../../application/useCases/DecideTableOrder.js';
+import { HandOverOrder } from '../../application/useCases/HandOverOrder.js';
 import { PrismaOrderRepository } from '../../infrastructure/persistence/PrismaOrderRepository.js';
 import { OrderController } from './OrderController.js';
 const repository = new PrismaOrderRepository(prisma);
@@ -24,6 +25,7 @@ const controller = new OrderController(
   new UpdateOrder(repository),
   new ApproveTableOrder(repository),
   new RejectTableOrder(repository),
+  new HandOverOrder(repository),
 );
 const requireAuth = createRequireAuth(authProvider);
 export const publicOrderRouter = Router();
@@ -41,3 +43,5 @@ orderRouter.patch('/orders/:orderId', requireAuth, controller.update);
 // Pedidos por QR de mesa: aceptar (entra a la comanda) o rechazar (con motivo opcional).
 orderRouter.post('/orders/:orderId/approve', requireAuth, controller.approve);
 orderRouter.post('/orders/:orderId/reject', requireAuth, controller.reject);
+// Tablero de cocina: "Entregar pedido" (el pedido sigue READY y sale de la vista activa).
+orderRouter.post('/orders/:orderId/hand-over', requireAuth, controller.handOver);
