@@ -25,6 +25,7 @@ import { inventoryRouter } from './modules/inventory/presentation/http/inventory
 import { orderEventsRouter } from './modules/orders/presentation/http/order-events.routes.js';
 import { requestLogger, requestLoggerErrorHandler } from './shared/config/http/request-logger.js';
 import { salesRouter } from './modules/dashboard/presentation/http/sales.routes.js';
+import { achievementsRouter } from './modules/achievements/presentation/http/achievements.routes.js';
 import { businessSettingsRouter } from './modules/Business/presentation/http/business-settings.routes.js';
 import { accountRouter } from './modules/Account/presentation/http/account.routes.js';
 import { env, trustedOrigins } from './shared/config/env.js';
@@ -119,6 +120,7 @@ export function createApp() {
   app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);
+  app.use('/api/v1/dashboard', achievementsRouter);
   app.use('/api/v1/analytics', analyticsRouter);
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
