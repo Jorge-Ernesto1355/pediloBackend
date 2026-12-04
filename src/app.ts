@@ -21,6 +21,7 @@ import { customerDiscountRouter } from './modules/CustomerDiscount/presentation/
 import { discountRouter } from './modules/Discount/presentation/http/discount.routes.js';
 import { orderRouter, publicOrderRouter } from './modules/orders/presentation/http/order.routes.js';
 import { paymentCardRouter } from './modules/Business/presentation/http/payment-card.routes.js';
+import { inventoryRouter } from './modules/inventory/presentation/http/inventory.routes.js';
 import { orderEventsRouter } from './modules/orders/presentation/http/order-events.routes.js';
 import { requestLogger, requestLoggerErrorHandler } from './shared/config/http/request-logger.js';
 import { salesRouter } from './modules/dashboard/presentation/http/sales.routes.js';
@@ -30,6 +31,18 @@ import { env, trustedOrigins } from './shared/config/env.js';
 import { trustedOriginGuard } from './shared/config/security/origin-guard.js';
 import { PasswordRecoveryRateLimiter } from './modules/auth/presentation/http/passwordRecoveryRateLimiter.js';
 import { analyticsRouter } from './modules/analytics/presentation/http/analytics.routes.js';
+import {
+  deliverySettingsRouter,
+  publicDeliveryRouter,
+} from './modules/delivery/presentation/http/delivery-settings.routes.js';
+import {
+  deliveryDispatchRouter,
+  publicDeliveryDispatchRouter,
+} from './modules/delivery/presentation/http/delivery-dispatch.routes.js';
+import {
+  loyaltyRouter,
+  publicLoyaltyRouter,
+} from './modules/loyalty/presentation/http/loyalty.routes.js';
 import {
   googleReviewRouter,
   googleReviewTrackingRouter,
@@ -70,6 +83,9 @@ export function createApp() {
   app.use('/api/v1/account', accountRouter);
   // Debe ir antes de businessRouter porque ese router contiene GET /:id.
   app.use('/api/v1/businesses', businessSettingsRouter);
+  app.use('/api/v1/businesses', deliverySettingsRouter);
+  app.use('/api/v1/businesses', deliveryDispatchRouter);
+  app.use('/api/v1/businesses', loyaltyRouter);
   app.use('/api/v1/businesses', paymentCardRouter);
   app.use('/api/v1/businesses', storeVisitRouter);
   app.use('/api/v1/businesses', googleReviewRouter);
@@ -88,7 +104,11 @@ export function createApp() {
   app.use('/api/v1/businesses', customerDiscountRouter);
   app.use('/api/v1/businesses', discountRouter);
   app.use('/api/v1/businesses', orderRouter);
+  app.use('/api/v1/businesses', inventoryRouter);
   app.use('/api/orders', orderEventsRouter);
+  app.use('/api/v1/public', publicDeliveryRouter);
+  app.use('/api/v1/public', publicDeliveryDispatchRouter);
+  app.use('/api/v1/public', publicLoyaltyRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);
   app.use('/api/v1/analytics', analyticsRouter);
