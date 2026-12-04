@@ -44,6 +44,7 @@ export const STAMP_ICONS = [
   'pizza',
   'burger',
   'taco',
+  'sushi',
   'star',
   'heart',
   'crown',

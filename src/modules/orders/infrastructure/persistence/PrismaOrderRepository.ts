@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   OrderSource as PrismaOrderSource,
   OrderPaymentMethod as PrismaOrderPaymentMethod,
@@ -13,11 +14,19 @@ import {
   OrderPaymentMethod,
 } from '../../domain/entities/Order.js';
 import { CreateOrderDTO, ListOrdersDTO, UpdateOrderDTO } from '../../application/dto/OrderDTO.js';
-import { OrderRepository, OrderStatusTimings } from '../../application/ports/OrderRepository.js';
+import {
+  OrderListEntry,
+  OrderRepository,
+  OrderStatusChangeOptions,
+  OrderStatusTimings,
+  OrderStatusUpdate,
+} from '../../application/ports/OrderRepository.js';
 import {
   OrderBusinessNotFoundError,
   OrderBusinessAccessError,
   OrderInvalidOptionsError,
+  OrderInvalidRemovedIngredientsError,
+  OrderNotHandOverableError,
   OrderInvalidStatusTransitionError,
   OrderProductNotFoundError,
   OrderPriceChangedError,
@@ -25,8 +34,10 @@ import {
   OrderNotFoundError,
   OrderNotEditableError,
   OrderDeliveryFulfillmentLockedError,
+  OrderTableFulfillmentLockedError,
   OrderVersionConflictError,
   OrderCustomerNotFoundError,
+  OrderTableSessionClosedError,
 } from '../../domain/errors/OrderErrors.js';
 import { normalizePhone } from '@/shared/validation/phone.js';
 import { getBusinessPeriodRange } from '@/shared/time/business-period.js';
@@ -35,6 +46,10 @@ import { calculateCustomerDiscountAmount } from '@/modules/CustomerDiscount/doma
 import { CustomerDiscountApplicationFailedError } from '@/modules/CustomerDiscount/domain/CustomerDiscountErrors.js';
 import { CustomerDisabledError } from '@/modules/Customer/domain/errors/CustomerErrors.js';
 import { resolveComboSelections } from '../../domain/comboSelection.js';
+import {
+  resolveRemovedIngredients,
+  type RemovedIngredient,
+} from '../../domain/removedIngredients.js';
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
@@ -43,6 +58,11 @@ import {
 import type { StockAlertNotice } from '@/modules/inventory/domain/stock.js';
 import { publishStockAlerts } from '@/modules/inventory/infrastructure/stockAlertPublisher.js';
 import { confirmDeliveryQuote } from '@/modules/delivery/domain/deliverySettings.js';
+import {
+  ORDER_CREATE_DB_RETRIES,
+  isTransientDbError,
+  orderCreateRetryDelayMs,
+} from './transientDbError.js';
 import { DeliveryDestinationInvalidError } from '@/modules/delivery/domain/errors/DeliveryErrors.js';
 import { loadDeliverySettings } from '@/modules/delivery/infrastructure/persistence/PrismaDeliverySettingsRepository.js';
 import { OFFER_TTL_MS } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -63,12 +83,24 @@ import {
   onOrderCancelledInTx,
 } from '@/modules/loyalty/infrastructure/persistence/loyaltyLedger.js';
 import type { OrderStatusLoyalty } from '../../application/ports/OrderRepository.js';
+import { prepareTableOrderInTx } from '@/modules/tables/infrastructure/persistence/tableSessionLedger.js';
+import {
+  DinerOrderNotCancellableError,
+  DinerOrderNotFoundError,
+  DinerPendingLimitError,
+  TablePendingLimitError,
+} from '@/modules/tables/domain/errors/TableErrors.js';
+
+/** Pedido ligado a una mesa (servicio en mesa). */
+type TableOrderTarget = { tableId: string; dinerSessionId?: string };
 
 const orderInclude = {
+  table: { select: { id: true, number: true } },
   items: {
     orderBy: { id: 'asc' as const },
     include: {
       options: { orderBy: { id: 'asc' as const } },
+      removedIngredients: { orderBy: { name: 'asc' as const } },
     },
   },
   statusHistory: { orderBy: { createdAt: 'asc' as const } },
@@ -149,7 +181,41 @@ export class PrismaOrderRepository implements OrderRepository {
     });
     if (!user?.businessId) throw new OrderBusinessNotFoundError();
     if (user.businessId !== businessId) throw new OrderBusinessAccessError();
-    return this.createWithSource(businessId, input, 'RESTAURANT', idempotencyKey, ownerUserId);
+    return this.createWithSource(
+      businessId,
+      input,
+      'RESTAURANT',
+      idempotencyKey,
+      ownerUserId,
+      input.tableId ? { tableId: input.tableId } : undefined,
+    );
+  }
+
+  async createForTable(
+    businessId: string,
+    table: { tableId: string; dinerSessionId: string },
+    input: CreateOrderDTO,
+    idempotencyKey?: string,
+  ): Promise<Order> {
+    return this.createWithSource(
+      businessId,
+      // El comensal de mesa no se registra: nunca hay cliente, premio ni domicilio.
+      {
+        ...input,
+        customer: { name: null, phone: null },
+        fulfillmentType: 'DINE_IN',
+        paymentMethod: 'CASH',
+        delivery: undefined,
+        expectedDeliveryFee: undefined,
+        loyalty: undefined,
+        loyaltyRewardId: undefined,
+        tableId: undefined,
+      },
+      'PUBLIC',
+      idempotencyKey,
+      undefined,
+      table,
+    );
   }
 
   private async createWithSource(
@@ -158,6 +224,8 @@ export class PrismaOrderRepository implements OrderRepository {
     source: PrismaOrderSource,
     idempotencyKey?: string,
     actorUserId?: string,
+    table?: TableOrderTarget,
+    dbRetry = 0,
   ): Promise<Order> {
     if (idempotencyKey) {
       const existing = await this.prisma.order.findUnique({
@@ -178,6 +246,20 @@ export class PrismaOrderRepository implements OrderRepository {
           if (input.paymentMethod === 'TRANSFER' && !business.paymentCard) {
             throw new OrderTransferUnavailableError();
           }
+          // Servicio en mesa: bloquea la mesa y abre (o reutiliza) su cuenta en esta misma
+          // transacción; nunca queda un pedido de mesa sin cuenta ni dos cuentas abiertas.
+          const tableOrder = table
+            ? await prepareTableOrderInTx(tx, {
+                businessId,
+                tableId: table.tableId,
+                dinerSessionId: table.dinerSessionId ?? null,
+                staffUserId: source === 'PUBLIC' ? null : (actorUserId ?? null),
+                now: new Date(),
+              })
+            : null;
+          // Por QR (comensal) espera al mesero; el mesero lo crea ya aceptado.
+          const initialStatus: PrismaOrderStatus =
+            tableOrder && source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
           const productIds = input.items.map((item) => item.productId);
           const products = await tx.product.findMany({
             where: { id: { in: productIds }, businessId, isAvailable: true },
@@ -187,6 +269,9 @@ export class PrismaOrderRepository implements OrderRepository {
               globalOptionGroups: { include: { group: { include: { options: true } } } },
               comboOptionGroups: { include: { products: { include: { product: true } } } },
               comboIncludes: { include: { product: true } },
+              recipeItems: {
+                select: { ingredientId: true, ingredient: { select: { name: true } } },
+              },
             },
           });
           const menuDiscounts = tx.discount?.findMany
@@ -213,6 +298,7 @@ export class PrismaOrderRepository implements OrderRepository {
             discountId: string | null;
             discountLabel: string | null;
             options: OrderItemOptionInput[];
+            removedIngredients: RemovedIngredient[];
           }[] = [];
           for (const requested of input.items) {
             const product = productMap.get(requested.productId);
@@ -235,6 +321,11 @@ export class PrismaOrderRepository implements OrderRepository {
             );
             if ((product.comboOptionGroups ?? []).length > 0 && !comboSelections)
               throw new OrderInvalidOptionsError(product.id);
+            const removedIngredients = resolveRemovedIngredients(
+              recipeIngredientsOf(product),
+              requested.removedIngredientIds,
+            );
+            if (!removedIngredients) throw new OrderInvalidRemovedIngredientsError(product.id);
             const selectedCounts = new Map<string, number>();
             for (const optionId of selectedIds)
               selectedCounts.set(optionId, (selectedCounts.get(optionId) ?? 0) + 1);
@@ -331,6 +422,7 @@ export class PrismaOrderRepository implements OrderRepository {
                 })),
                 ...(comboSelections ?? []),
               ],
+              removedIngredients,
             });
           }
           if (source === 'PUBLIC')
@@ -341,6 +433,9 @@ export class PrismaOrderRepository implements OrderRepository {
                 productId: item.productId,
                 quantity: item.quantity,
                 options: item.options,
+                removedIngredientIds: item.removedIngredients.map(
+                  (removed) => removed.ingredientId,
+                ),
               })),
             );
           const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);
@@ -439,6 +534,7 @@ export class PrismaOrderRepository implements OrderRepository {
               quantity: 1,
               subtotal: product.price,
               options: [REWARD_ITEM_OPTION],
+              removedIngredients: [],
             };
           }
           const orderSubtotal = round2(subtotal + (rewardItem?.subtotal ?? 0));
@@ -515,9 +611,9 @@ export class PrismaOrderRepository implements OrderRepository {
               businessId,
               customerId: savedCustomer?.id,
               orderNumber: (last._max.orderNumber ?? 0) + 1,
-              status: 'PENDING',
+              status: initialStatus,
               source,
-              fulfillmentType: input.fulfillmentType ?? 'DINE_IN',
+              fulfillmentType: tableOrder ? 'DINE_IN' : (input.fulfillmentType ?? 'DINE_IN'),
               paymentMethod: (input.paymentMethod ?? 'CASH') as PrismaOrderPaymentMethod,
               subtotal: orderSubtotal,
               discountAmount,
@@ -543,9 +639,20 @@ export class PrismaOrderRepository implements OrderRepository {
                 create: [...items, ...(rewardItem ? [rewardItem] : [])].map((item) => ({
                   ...item,
                   options: { create: item.options },
+                  removedIngredients: { create: item.removedIngredients },
                 })),
               },
-              statusHistory: { create: { status: 'PENDING' } },
+              ...(tableOrder
+                ? {
+                    tableId: tableOrder.tableId,
+                    tableSessionId: tableOrder.tableSessionId,
+                    dinerSessionId: table?.dinerSessionId ?? null,
+                    ...(initialStatus === 'PENDING'
+                      ? { approvedAt: now, approvedByUserId: actorUserId ?? null }
+                      : {}),
+                  }
+                : {}),
+              statusHistory: { create: { status: initialStatus } },
             },
           });
           if (appliedDiscountId) {
@@ -580,16 +687,34 @@ export class PrismaOrderRepository implements OrderRepository {
         { timeout: 15_000 },
       );
     } catch (error) {
+      // Reintento simultáneo con la misma llave: el otro intento ya guardó el pedido (por eso
+      // choca con el índice único o con el límite de pendientes). Se devuelve ese pedido.
       if (
         idempotencyKey &&
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
+        ((error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
+          error instanceof DinerPendingLimitError ||
+          error instanceof TablePendingLimitError)
       ) {
         const existing = await this.prisma.order.findUnique({
           where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
           include: orderInclude,
         });
         if (existing) return await toDomain(existing);
+      }
+      // Falla pasajera de la base de datos (choque, conexión caída): se repite el pedido
+      // completo. Solo con llave: si el primer intento sí se guardó, la llave lo devuelve
+      // en lugar de crear otro.
+      if (idempotencyKey && dbRetry < ORDER_CREATE_DB_RETRIES && isTransientDbError(error)) {
+        await new Promise((resolve) => setTimeout(resolve, orderCreateRetryDelayMs(dbRetry)));
+        return this.createWithSource(
+          businessId,
+          input,
+          source,
+          idempotencyKey,
+          actorUserId,
+          table,
+          dbRetry + 1,
+        );
       }
       throw error;
     }
@@ -638,6 +763,43 @@ export class PrismaOrderRepository implements OrderRepository {
     return mapped;
   }
 
+  async handOver(ownerUserId: string, orderId: string): Promise<Order | null> {
+    const scope = { id: orderId, business: { users: { some: { id: ownerUserId } } } };
+    const existing = await this.prisma.order.findFirst({
+      where: scope,
+      select: { businessId: true, status: true, fulfillmentType: true, handedOverAt: true },
+    });
+    if (!existing) return null;
+    if (!existing.handedOverAt) {
+      // A domicilio sale del tablero con el flujo del repartidor (En camino / Entregado).
+      if (existing.status !== 'READY' || existing.fulfillmentType === 'DELIVERY')
+        throw new OrderNotHandOverableError(existing.status);
+      const now = new Date();
+      const changed = await this.prisma.order.updateMany({
+        where: { ...scope, status: 'READY', handedOverAt: null },
+        data: { handedOverAt: now, handedOverByUserId: ownerUserId },
+      });
+      if (changed.count === 1) {
+        // Las otras pantallas (otra tablet de cocina, la caja) vuelven a leer el pedido.
+        orderEventHub.publishDeliveryUpdated({
+          orderId,
+          businessId: existing.businessId,
+          deliveryStatus: 'HANDED_OVER',
+          updatedAt: now,
+        });
+      } else {
+        // Otra pantalla lo entregó (idempotente) o lo cambió de estado (p. ej. cancelado).
+        const current = await this.prisma.order.findFirst({
+          where: scope,
+          select: { status: true, handedOverAt: true },
+        });
+        if (!current) return null;
+        if (!current.handedOverAt) throw new OrderNotHandOverableError(current.status);
+      }
+    }
+    return this.getById(ownerUserId, orderId);
+  }
+
   async getById(ownerUserId: string, orderId: string): Promise<Order | null> {
     const row = await this.prisma.order.findFirst({
       where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
@@ -649,7 +811,7 @@ export class PrismaOrderRepository implements OrderRepository {
   async list(
     ownerUserId: string,
     input: ListOrdersDTO,
-  ): Promise<{ orders: Order[]; total: number }> {
+  ): Promise<{ orders: Order[]; total: number; entries?: OrderListEntry[] }> {
     const user = await this.prisma.user.findUnique({
       where: { id: ownerUserId },
       select: {
@@ -701,7 +863,12 @@ export class PrismaOrderRepository implements OrderRepository {
       businessId: input.businessId,
       business: { users: { some: { id: ownerUserId } } },
       ...(periodRange ? { createdAt: { gte: periodRange.start, lt: periodRange.end } } : {}),
-      ...(input.status ? { status: input.status } : {}),
+      ...(input.kitchen
+        ? { AND: [{ OR: kitchenActiveFilter }] }
+        : input.status
+          ? { status: input.status }
+          : {}),
+      ...(input.tableSessionId ? { tableSessionId: input.tableSessionId } : {}),
       ...(search
         ? {
             OR: [
@@ -722,10 +889,19 @@ export class PrismaOrderRepository implements OrderRepository {
           }
         : {}),
     } satisfies Prisma.OrderWhereInput;
+    if (
+      !input.kitchen &&
+      input.groupTables &&
+      !input.tableSessionId &&
+      isGroupableStatus(input.status)
+    )
+      return this.listGroupedByTable(input, where);
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.order.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        // Cocina trabaja en orden de llegada: si hay más pedidos que el límite, primero los
+        // más antiguos (nunca se pierden de vista los que llevan más tiempo esperando).
+        orderBy: { createdAt: input.kitchen ? 'asc' : 'desc' },
         skip: (input.page - 1) * input.limit,
         take: input.limit,
         include: orderInclude,
@@ -733,6 +909,127 @@ export class PrismaOrderRepository implements OrderRepository {
       this.prisma.order.count({ where }),
     ]);
     return { orders: await Promise.all(rows.map(toDomain)), total };
+  }
+
+  /**
+   * Comanda con cuentas de mesa: una tarjeta por cuenta (todas sus rondas juntas) y una por
+   * cada pedido suelto, ordenadas por el pedido más reciente que coincide con los filtros.
+   * Paginación y `total` cuentan tarjetas. La cuenta aparece si al menos una ronda coincide
+   * con el filtro, pero trae TODAS sus rondas para que cocina vea la mesa completa.
+   */
+  private async listGroupedByTable(
+    input: ListOrdersDTO,
+    where: Prisma.OrderWhereInput,
+  ): Promise<{ orders: Order[]; total: number; entries: OrderListEntry[] }> {
+    const loose = { ...where, tableSessionId: null } satisfies Prisma.OrderWhereInput;
+    const [sessionGroups, looseOrders, looseTotal] = await Promise.all([
+      this.prisma.order.groupBy({
+        by: ['tableSessionId'],
+        where: { ...where, tableSessionId: { not: null } },
+        _max: { createdAt: true },
+      }),
+      // Con las primeras `page × limit` de cada lado alcanza para armar la página mezclada.
+      this.prisma.order.findMany({
+        where: loose,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: input.page * input.limit,
+        select: { id: true, createdAt: true },
+      }),
+      this.prisma.order.count({ where: loose }),
+    ]);
+
+    type Ref = { kind: 'order' | 'table'; id: string; at: number };
+    const refs: Ref[] = [
+      ...sessionGroups.flatMap((group) =>
+        group.tableSessionId
+          ? [
+              {
+                kind: 'table' as const,
+                id: group.tableSessionId,
+                at: group._max.createdAt?.getTime() ?? 0,
+              },
+            ]
+          : [],
+      ),
+      ...looseOrders.map((order) => ({
+        kind: 'order' as const,
+        id: order.id,
+        at: order.createdAt.getTime(),
+      })),
+    ].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const total = sessionGroups.length + looseTotal;
+    const pageRefs = refs.slice((input.page - 1) * input.limit, input.page * input.limit);
+
+    const looseIds = pageRefs.filter((ref) => ref.kind === 'order').map((ref) => ref.id);
+    const sessionIds = pageRefs.filter((ref) => ref.kind === 'table').map((ref) => ref.id);
+    const scope = { businessId: input.businessId };
+    const [looseRows, sessionRows, sessions] = await Promise.all([
+      looseIds.length
+        ? this.prisma.order.findMany({
+            where: { ...scope, id: { in: looseIds } },
+            include: orderInclude,
+          })
+        : [],
+      sessionIds.length
+        ? this.prisma.order.findMany({
+            where: { ...scope, tableSessionId: { in: sessionIds } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            include: orderInclude,
+          })
+        : [],
+      sessionIds.length
+        ? this.prisma.tableSession.findMany({
+            where: { ...scope, id: { in: sessionIds } },
+            select: {
+              id: true,
+              status: true,
+              openedAt: true,
+              tableId: true,
+              table: { select: { number: true } },
+            },
+          })
+        : [],
+    ]);
+
+    const byId = new Map<string, Order>();
+    const orderIdsBySession = new Map<string, string[]>();
+    for (const row of [...looseRows, ...sessionRows]) {
+      byId.set(row.id, await toDomain(row));
+      if (row.tableSessionId)
+        orderIdsBySession.set(row.tableSessionId, [
+          ...(orderIdsBySession.get(row.tableSessionId) ?? []),
+          row.id,
+        ]);
+    }
+    const sessionById = new Map(sessions.map((session) => [session.id, session]));
+
+    const entries: OrderListEntry[] = [];
+    const orders: Order[] = [];
+    for (const ref of pageRefs) {
+      if (ref.kind === 'order') {
+        const order = byId.get(ref.id);
+        if (!order) continue;
+        entries.push({ type: 'order', orderId: ref.id });
+        orders.push(order);
+        continue;
+      }
+      const session = sessionById.get(ref.id);
+      const orderIds = orderIdsBySession.get(ref.id) ?? [];
+      if (!session || !orderIds.length) continue;
+      entries.push({
+        type: 'table',
+        session: {
+          id: session.id,
+          tableId: session.tableId,
+          tableNumber: session.table.number,
+          open: session.status === 'OPEN',
+          openedAt: session.openedAt,
+        },
+        orderIds,
+      });
+      for (const id of orderIds) orders.push(byId.get(id)!);
+    }
+    return { orders, total, entries };
   }
 
   async update(ownerUserId: string, orderId: string, input: UpdateOrderDTO): Promise<Order> {
@@ -751,6 +1048,13 @@ export class PrismaOrderRepository implements OrderRepository {
           input.fulfillmentType !== existing.fulfillmentType
         )
           throw new OrderDeliveryFulfillmentLockedError();
+        // Un pedido de mesa se sirve en la mesa: no se cambia a "para llevar".
+        if (
+          existing.tableId &&
+          input.fulfillmentType !== undefined &&
+          input.fulfillmentType !== 'DINE_IN'
+        )
+          throw new OrderTableFulfillmentLockedError();
 
         const productIds = input.items.map((item) => item.productId);
         const products = await tx.product.findMany({
@@ -761,6 +1065,7 @@ export class PrismaOrderRepository implements OrderRepository {
               globalOptionGroups: { include: { group: { include: { options: true } } } },
             comboOptionGroups: { include: { products: { include: { product: true } } } },
             comboIncludes: { include: { product: true } },
+            recipeItems: { select: { ingredientId: true, ingredient: { select: { name: true } } } },
           },
         });
         const discounts = tx.discount?.findMany
@@ -806,6 +1111,8 @@ export class PrismaOrderRepository implements OrderRepository {
           quantity: number;
           subtotal: number;
           options: OrderItemOptionInput[];
+          /** undefined: renglón existente que conserva los ingredientes que ya se quitaron. */
+          removedIngredients: RemovedIngredient[] | undefined;
         }> = [];
 
         for (const requested of input.items) {
@@ -839,6 +1146,16 @@ export class PrismaOrderRepository implements OrderRepository {
             !comboSelections
           )
             throw new OrderInvalidOptionsError(product.id);
+          const preservePreviousRemovals = Boolean(
+            previous && requested.removedIngredientIds === undefined,
+          );
+          const removedIngredients = preservePreviousRemovals
+            ? undefined
+            : resolveRemovedIngredients(
+                recipeIngredientsOf(product),
+                requested.removedIngredientIds,
+              );
+          if (removedIngredients === null) throw new OrderInvalidRemovedIngredientsError(product.id);
           const selectedCounts = new Map<string, number>();
           for (const optionId of selectedIds)
             selectedCounts.set(optionId, (selectedCounts.get(optionId) ?? 0) + 1);
@@ -956,6 +1273,7 @@ export class PrismaOrderRepository implements OrderRepository {
                   })),
                   ...(comboSelections ?? []),
                 ],
+            removedIngredients,
           });
         }
 
@@ -1003,6 +1321,10 @@ export class PrismaOrderRepository implements OrderRepository {
               groupName: option.groupName,
               price: option.price.toNumber(),
             })),
+            removedIngredients: item.removedIngredients.map((removed) => ({
+              ingredientId: removed.ingredientId,
+              name: removed.name,
+            })),
           })),
           subtotal: existing.subtotal.toNumber(),
           discountAmount: existing.discountAmount.toNumber(),
@@ -1021,7 +1343,15 @@ export class PrismaOrderRepository implements OrderRepository {
           fulfillmentType: input.fulfillmentType ?? existing.fulfillmentType,
           paymentMethod: input.paymentMethod ?? existing.paymentMethod,
           notes: existing.notes,
-          items: builtItems,
+          items: builtItems.map((item) => ({
+            ...item,
+            removedIngredients:
+              item.removedIngredients ??
+              (item.id ? oldItems.get(item.id)?.removedIngredients : undefined)?.map(
+                (removed) => ({ ingredientId: removed.ingredientId, name: removed.name }),
+              ) ??
+              [],
+          })),
           subtotal,
           discountAmount,
           loyaltyDiscountAmount,
@@ -1082,9 +1412,23 @@ export class PrismaOrderRepository implements OrderRepository {
             await tx.orderItemOption.createMany({
               data: item.options.map((option) => ({ orderItemId: item.id!, ...option })),
             });
+            if (item.removedIngredients) {
+              await tx.orderItemRemovedIngredient.deleteMany({ where: { orderItemId: item.id } });
+              await tx.orderItemRemovedIngredient.createMany({
+                data: item.removedIngredients.map((removed) => ({
+                  orderItemId: item.id!,
+                  ...removed,
+                })),
+              });
+            }
           } else {
             await tx.orderItem.create({
-              data: { orderId, ...data, options: { create: item.options } },
+              data: {
+                orderId,
+                ...data,
+                options: { create: item.options },
+                removedIngredients: { create: item.removedIngredients ?? [] },
+              },
             });
           }
         }
@@ -1112,11 +1456,19 @@ export class PrismaOrderRepository implements OrderRepository {
     orderId: string,
     status: OrderStatus,
     timings: OrderStatusTimings = {},
+    options: OrderStatusChangeOptions = {},
   ) {
     const transactionStartedAt = performance.now();
     let stockNotices: StockAlertNotice[] = [];
     let cancelledDeliveryOrderId: string | null = null;
-    const update = await this.prisma.$transaction(async (tx) => {
+    // `null as …`: se asigna dentro de la transacción y TS no debe estrecharlo a null.
+    let cancelledTableOrder = null as { businessId: string; tableId: string | null } | null;
+    // Entrando → Preparando, el movimiento más frecuente de cocina: una sola sentencia
+    // atómica. Si no aplica (otro negocio, ya se movió, se canceló…), sigue la ruta completa,
+    // que da el error exacto.
+    const fastUpdate =
+      status === 'PREPARING' ? await this.startPreparing(ownerUserId, orderId, timings) : null;
+    const update = fastUpdate ?? await this.prisma.$transaction(async (tx) => {
       const lookupStartedAt = performance.now();
       const existing = await tx.order.findFirst({
         where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
@@ -1128,6 +1480,8 @@ export class PrismaOrderRepository implements OrderRepository {
           fulfillmentType: true,
           customerId: true,
           total: true,
+          tableId: true,
+          tableSessionId: true,
           delivery: { select: { id: true, status: true } },
           _count: { select: { statusHistory: true } },
           statusHistory: {
@@ -1139,12 +1493,23 @@ export class PrismaOrderRepository implements OrderRepository {
       });
       timings.lookupMs = performance.now() - lookupStartedAt;
       if (!existing) return null;
+      // Cancelar un pedido de una cuenta de mesa: la cuenta debe seguir abierta. Se bloquea su
+      // fila para que "Cerrar cuenta" no cobre al mismo tiempo un total que está cambiando.
+      const cancellingTableOrder = status === 'CANCELLED' && existing.tableSessionId !== null;
+      if (cancellingTableOrder) {
+        const open = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "table_sessions"
+          WHERE "id" = ${existing.tableSessionId} AND "status" = 'OPEN'
+          FOR UPDATE`;
+        if (!open.length) throw new OrderTableSessionClosedError();
+      }
       if (
         !isStatusChangeAllowed(
           existing.status,
           status,
           existing.fulfillmentType === 'DELIVERY',
           existing.delivery?.status ?? null,
+          cancellingTableOrder,
         )
       )
         throw new OrderInvalidStatusTransitionError(existing.status, status);
@@ -1157,9 +1522,20 @@ export class PrismaOrderRepository implements OrderRepository {
         where: {
           id: orderId,
           status: existing.status,
+          // Si otra persona lo movió a otra cuenta justo antes, no se cancela a ciegas.
+          tableSessionId: existing.tableSessionId,
           business: { users: { some: { id: ownerUserId } } },
         },
-        data: { status: databaseStatus, updatedAt },
+        data:
+          status === 'CANCELLED'
+            ? {
+                status: databaseStatus,
+                updatedAt,
+                cancelledAt: updatedAt,
+                cancelledByUserId: ownerUserId,
+                cancelledReason: options.cancelReason ?? null,
+              }
+            : { status: databaseStatus, updatedAt },
       });
       timings.updateMs = performance.now() - updateStartedAt;
       if (changed.count !== 1) {
@@ -1187,6 +1563,8 @@ export class PrismaOrderRepository implements OrderRepository {
         }
         cancelledDeliveryOrderId = existing.id;
       }
+      if (cancellingTableOrder)
+        cancelledTableOrder = { businessId: existing.businessId, tableId: existing.tableId };
 
       const historyStartedAt = performance.now();
       await tx.orderStatusHistory.create({
@@ -1280,9 +1658,286 @@ export class PrismaOrderRepository implements OrderRepository {
           }
         });
       }
+      // El total de la cuenta cambió: las mesas y el comensal se vuelven a leer en vivo.
+      const tableOrder = cancelledTableOrder;
+      if (tableOrder) {
+        setImmediate(() => {
+          try {
+            orderEventHub.publishTablesUpdated({
+              businessId: tableOrder.businessId,
+              reason: 'order_cancelled',
+              tableIds: tableOrder.tableId ? [tableOrder.tableId] : [],
+            });
+          } catch {
+            // El commit no depende del SSE.
+          }
+        });
+      }
     }
     return update;
   }
+
+  /**
+   * PENDING → PREPARING en un solo viaje a la base: valida negocio y estado, cambia el estado y
+   * guarda el historial (con hora estrictamente posterior al último cambio). Mismo resultado que
+   * la ruta completa, que para este cambio no tiene más efectos (inventario y lealtad son al
+   * pasar a READY). Devuelve null si no aplicó.
+   */
+  private async startPreparing(
+    ownerUserId: string,
+    orderId: string,
+    timings: OrderStatusTimings,
+  ): Promise<{
+    id: string;
+    businessId: string;
+    orderNumber: number;
+    status: OrderStatus;
+    updatedAt: Date;
+    statusRevision: number;
+    loyalty: OrderStatusLoyalty | null;
+  } | null> {
+    if (typeof this.prisma.$queryRaw !== 'function') return null;
+    const startedAt = performance.now();
+    const rows = await this.prisma.$queryRaw<
+      { id: string; businessId: string; orderNumber: number; updatedAt: Date; revision: number }[]
+    >(Prisma.sql`
+      WITH target AS (
+        SELECT o."id"
+        FROM "Order" o
+        WHERE o."id" = ${orderId}
+          AND o."status" = 'PENDING'::"OrderStatus"
+          AND EXISTS (
+            SELECT 1 FROM "user" u WHERE u."id" = ${ownerUserId} AND u."businessId" = o."businessId"
+          )
+        FOR UPDATE
+      ),
+      previous AS (
+        SELECT MAX(h."createdAt") AS "lastAt", COUNT(*)::int AS "total"
+        FROM "OrderStatusHistory" h
+        WHERE h."orderId" = ${orderId}
+      ),
+      changed AS (
+        UPDATE "Order" o
+        SET "status" = 'PREPARING'::"OrderStatus",
+            "updatedAt" = GREATEST(
+              now() AT TIME ZONE 'UTC',
+              COALESCE((SELECT "lastAt" FROM previous) + interval '1 millisecond', now() AT TIME ZONE 'UTC')
+            )
+        FROM target
+        WHERE o."id" = target."id"
+        RETURNING o."id", o."businessId", o."orderNumber", o."updatedAt"
+      ),
+      history AS (
+        INSERT INTO "OrderStatusHistory" ("id", "orderId", "status", "createdAt")
+        SELECT ${randomUUID()}, c."id", 'PREPARING'::"OrderStatus", c."updatedAt"
+        FROM changed c
+        RETURNING "id"
+      )
+      SELECT c."id", c."businessId", c."orderNumber", c."updatedAt",
+             (SELECT "total" FROM previous) + 1 AS "revision"
+      FROM changed c, history
+    `);
+    timings.updateMs = performance.now() - startedAt;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      businessId: row.businessId,
+      orderNumber: row.orderNumber,
+      status: 'PREPARING',
+      updatedAt: row.updatedAt,
+      statusRevision: Number(row.revision),
+      loyalty: null,
+    };
+  }
+
+  async businessesWithPendingApprovals(): Promise<string[]> {
+    const rows = await this.prisma.order.findMany({
+      where: { status: 'PENDING_APPROVAL' },
+      distinct: ['businessId'],
+      select: { businessId: true },
+    });
+    return rows.map((row) => row.businessId);
+  }
+
+  async rejectPendingApprovals(
+    businessId: string,
+    reason: string,
+    now: Date,
+  ): Promise<OrderStatusUpdate[]> {
+    const updates = await this.prisma.$transaction(async (tx) => {
+      const pending = await tx.order.findMany({
+        where: { businessId, status: 'PENDING_APPROVAL' },
+        select: {
+          id: true,
+          orderNumber: true,
+          _count: { select: { statusHistory: true } },
+        },
+      });
+      const result: OrderStatusUpdate[] = [];
+      for (const order of pending) {
+        // Cambio condicionado: si el mesero lo aceptó en este instante, se respeta su decisión.
+        const changed = await tx.order.updateMany({
+          where: { id: order.id, status: 'PENDING_APPROVAL' },
+          data: { status: 'REJECTED', rejectedAt: now, rejectedReason: reason, updatedAt: now },
+        });
+        if (changed.count !== 1) continue;
+        await tx.orderStatusHistory.create({
+          data: { orderId: order.id, status: 'REJECTED', createdAt: now },
+        });
+        result.push({
+          id: order.id,
+          businessId,
+          orderNumber: order.orderNumber,
+          status: 'REJECTED',
+          updatedAt: now,
+          statusRevision: order._count.statusHistory + 1,
+          loyalty: null,
+        });
+      }
+      return result;
+    });
+    for (const update of updates) publishStatusUpdate(update);
+    return updates;
+  }
+
+  /**
+   * El comensal cancela SU pedido mientras sigue esperando al mesero (libera un lugar del
+   * límite de pendientes). Misma respuesta si el pedido no existe o es de otro comensal.
+   */
+  async cancelByDiner(dinerSessionId: string, orderId: string): Promise<OrderStatusUpdate> {
+    const mine = { id: orderId, dinerSessionId };
+    const update = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.order.findFirst({
+        where: mine,
+        select: {
+          id: true,
+          businessId: true,
+          orderNumber: true,
+          status: true,
+          _count: { select: { statusHistory: true } },
+          statusHistory: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
+        },
+      });
+      if (!existing) throw new DinerOrderNotFoundError();
+      if (existing.status !== 'PENDING_APPROVAL') throw new DinerOrderNotCancellableError();
+      const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
+      const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
+      const changed = await tx.order.updateMany({
+        where: { ...mine, status: 'PENDING_APPROVAL' },
+        // Sin cancelledByUserId: lo canceló el propio comensal, no el personal.
+        data: { status: 'CANCELLED', updatedAt, cancelledAt: updatedAt },
+      });
+      // El mesero lo aceptó o rechazó justo antes.
+      if (changed.count !== 1) throw new DinerOrderNotCancellableError();
+      await tx.orderStatusHistory.create({
+        data: { orderId, status: 'CANCELLED', createdAt: updatedAt },
+      });
+      return {
+        id: existing.id,
+        businessId: existing.businessId,
+        orderNumber: existing.orderNumber,
+        status: 'CANCELLED' as OrderStatus,
+        updatedAt,
+        statusRevision: existing._count.statusHistory + 1,
+        loyalty: null,
+      } satisfies OrderStatusUpdate;
+    });
+    publishStatusUpdate(update);
+    return update;
+  }
+
+  approve(ownerUserId: string, orderId: string) {
+    return this.decideTableOrder(ownerUserId, orderId, { kind: 'approve' });
+  }
+
+  reject(ownerUserId: string, orderId: string, reason: string | null) {
+    return this.decideTableOrder(ownerUserId, orderId, { kind: 'reject', reason });
+  }
+
+  /**
+   * Aceptar o rechazar un pedido por QR de mesa. Cambio condicionado a PENDING_APPROVAL: si
+   * dos personas responden a la vez, solo una gana y la otra recibe 409.
+   */
+  private async decideTableOrder(
+    ownerUserId: string,
+    orderId: string,
+    decision: { kind: 'approve' } | { kind: 'reject'; reason: string | null },
+  ): Promise<OrderStatusUpdate | null> {
+    const to: OrderStatus = decision.kind === 'approve' ? 'PENDING' : 'REJECTED';
+    const owned = { id: orderId, business: { users: { some: { id: ownerUserId } } } };
+    const update = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.order.findFirst({
+        where: owned,
+        select: {
+          id: true,
+          businessId: true,
+          orderNumber: true,
+          status: true,
+          tableSessionId: true,
+          _count: { select: { statusHistory: true } },
+          statusHistory: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
+        },
+      });
+      if (!existing) return null;
+      if (existing.status !== 'PENDING_APPROVAL')
+        throw new OrderInvalidStatusTransitionError(existing.status, to);
+      const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
+      const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
+      const changed = await tx.order.updateMany({
+        where: { ...owned, status: 'PENDING_APPROVAL' },
+        data:
+          decision.kind === 'approve'
+            ? { status: 'PENDING', approvedAt: updatedAt, approvedByUserId: ownerUserId, updatedAt }
+            : {
+                status: 'REJECTED',
+                rejectedAt: updatedAt,
+                rejectedByUserId: ownerUserId,
+                rejectedReason: decision.reason,
+                updatedAt,
+              },
+      });
+      if (changed.count !== 1) throw new OrderInvalidStatusTransitionError(existing.status, to);
+      // Aceptar un pedido del QR implica que el personal vio la mesa: quita "verificar".
+      if (decision.kind === 'approve' && existing.tableSessionId)
+        await tx.tableSession.updateMany({
+          where: { id: existing.tableSessionId, openedByDiner: true, verifiedAt: null },
+          data: { verifiedAt: updatedAt, verifiedByUserId: ownerUserId },
+        });
+      await tx.orderStatusHistory.create({
+        data: { orderId, status: to as PrismaOrderStatus, createdAt: updatedAt },
+      });
+      return {
+        id: existing.id,
+        businessId: existing.businessId,
+        orderNumber: existing.orderNumber,
+        status: to,
+        updatedAt,
+        statusRevision: existing._count.statusHistory + 1,
+        loyalty: null,
+      } satisfies OrderStatusUpdate;
+    });
+    if (update) publishStatusUpdate(update);
+    return update;
+  }
+}
+
+/** Aviso en vivo a la comanda. Igual que updateStatus: nunca cambia el resultado ya guardado. */
+function publishStatusUpdate(update: OrderStatusUpdate) {
+  setImmediate(() => {
+    try {
+      orderEventHub.publishOrderStatusUpdated({
+        orderId: update.id,
+        businessId: update.businessId,
+        orderNumber: update.orderNumber,
+        status: update.status,
+        updatedAt: update.updatedAt,
+        statusRevision: update.statusRevision,
+      });
+    } catch {
+      // El commit no depende del SSE.
+    }
+  });
 }
 
 type OrderItemOptionInput = {
@@ -1293,6 +1948,16 @@ type OrderItemOptionInput = {
   productOptionId?: string | null;
   globalOptionId?: string | null;
 };
+
+/** Receta propia del producto (sin la de sus extras): lo único que se puede quitar. */
+function recipeIngredientsOf(product: {
+  recipeItems?: { ingredientId: string; ingredient: { name: string } }[];
+}) {
+  return (product.recipeItems ?? []).map((line) => ({
+    ingredientId: line.ingredientId,
+    name: line.ingredient.name,
+  }));
+}
 
 function globalOptionIdsOf(product: {
   globalOptionGroups?: { group: { options: { id: string }[] } }[];
@@ -1340,14 +2005,35 @@ function statusLoyalty(
  * - "En camino" solo se cancela si la entrega falló (el dueño decide qué hacer).
  * - Con la entrega en manos del repartidor (PICKED_UP) no se puede cancelar.
  */
+/** Estados donde la comanda junta las rondas de una mesa; en el historial van sueltos. */
+const GROUPABLE_STATUSES: readonly OrderStatus[] = [
+  'PENDING_APPROVAL',
+  'PENDING',
+  'PREPARING',
+  'READY',
+];
+/** Tablero de cocina: lo que aún requiere trabajo o entrega (READY sin entregar). */
+const kitchenActiveFilter: Prisma.OrderWhereInput[] = [
+  { status: { in: ['PENDING', 'PREPARING'] } },
+  { status: 'READY', handedOverAt: null },
+];
+
+function isGroupableStatus(status: OrderStatus | undefined): boolean {
+  return status === undefined || GROUPABLE_STATUSES.includes(status);
+}
+
 function isStatusChangeAllowed(
   from: OrderStatus,
   to: OrderStatus,
   isDeliveryOrder: boolean,
   deliveryStatus: string | null,
+  inOpenTableSession = false,
 ): boolean {
   if (to === 'CANCELLED' && deliveryStatus === 'PICKED_UP') return false;
   if (allowedTransitions[from].includes(to)) return true;
+  // Cuenta de mesa abierta: el mesero puede quitar un pedido ya servido ("Listo") antes de
+  // cobrar (se equivocaron de platillo, el cliente no lo quiso…). Queda registrado quién.
+  if (inOpenTableSession && to === 'CANCELLED' && from === 'READY') return true;
   if (!isDeliveryOrder || to !== 'CANCELLED') return false;
   if (from === 'READY') return true;
   if (from === 'OUT_FOR_DELIVERY') return deliveryStatus === 'FAILED';
@@ -1362,6 +2048,10 @@ const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
   OUT_FOR_DELIVERY: [],
   DELIVERED: [],
   CANCELLED: [],
+  // Pedidos por QR de mesa: solo salen de aquí con "Aceptar" o "Rechazar" (approve/reject),
+  // nunca con este endpoint, para registrar quién lo decidió.
+  PENDING_APPROVAL: [],
+  REJECTED: [],
 };
 
 async function toDomain(
@@ -1399,9 +2089,14 @@ async function toDomain(
       subtotal: item.subtotal.toNumber(),
       options: item.options.map((option) => ({
         id: option.id,
+        optionId: option.productOptionId ?? option.globalOptionId ?? null,
         name: option.name,
         groupName: option.groupName,
         price: option.price.toNumber(),
+      })),
+      removedIngredients: (item.removedIngredients ?? []).map((removed) => ({
+        ingredientId: removed.ingredientId,
+        name: removed.name,
       })),
     })),
     statusHistory: row.statusHistory.map((entry) => ({
@@ -1454,6 +2149,15 @@ async function toDomain(
         }
       : null,
     loyaltyStamp: row.loyaltyStamps?.[0] ?? null,
+    table: row.table ? { id: row.table.id, number: row.table.number } : null,
+    tableSessionId: row.tableSessionId ?? null,
+    dinerSessionId: row.dinerSessionId ?? null,
+    approvedAt: row.approvedAt ?? null,
+    rejectedAt: row.rejectedAt ?? null,
+    rejectedReason: row.rejectedReason ?? null,
+    cancelledAt: row.cancelledAt ?? null,
+    cancelledReason: row.cancelledReason ?? null,
+    handedOverAt: row.handedOverAt ?? null,
   };
   return Order.create(props);
 }

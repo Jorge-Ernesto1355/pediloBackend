@@ -12,7 +12,10 @@ import { productOptionRouter } from './modules/Product/presentation/http/product
 import { comboOptionRouter } from './modules/Product/presentation/http/combo-option.routes.js';
 import { globalOptionRouter } from './modules/Product/presentation/http/global-option.routes.js';
 import { createComboRouter } from './modules/Product/presentation/http/create-combo.route.js';
-import { publicBusinessRouter } from './modules/Business/presentation/http/public-business.routes.js';
+import {
+  ownerOrderCatalogRouter,
+  publicBusinessRouter,
+} from './modules/Business/presentation/http/public-business.routes.js';
 import { storeVisitRouter } from './modules/Business/presentation/http/store-visit.routes.js';
 import { auth } from './libs/auth';
 import { errorHandler } from './shared/errors/error-handler.js';
@@ -25,6 +28,7 @@ import { inventoryRouter } from './modules/inventory/presentation/http/inventory
 import { orderEventsRouter } from './modules/orders/presentation/http/order-events.routes.js';
 import { requestLogger, requestLoggerErrorHandler } from './shared/config/http/request-logger.js';
 import { salesRouter } from './modules/dashboard/presentation/http/sales.routes.js';
+import { achievementsRouter } from './modules/achievements/presentation/http/achievements.routes.js';
 import { businessSettingsRouter } from './modules/Business/presentation/http/business-settings.routes.js';
 import { accountRouter } from './modules/Account/presentation/http/account.routes.js';
 import { env, trustedOrigins } from './shared/config/env.js';
@@ -43,6 +47,11 @@ import {
   loyaltyRouter,
   publicLoyaltyRouter,
 } from './modules/loyalty/presentation/http/loyalty.routes.js';
+import { hoursRouter } from './modules/hours/presentation/http/hours.routes.js';
+import {
+  publicTablesRouter,
+  tablesRouter,
+} from './modules/tables/presentation/http/tables.routes.js';
 import {
   googleReviewRouter,
   googleReviewTrackingRouter,
@@ -82,10 +91,13 @@ export function createApp() {
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/account', accountRouter);
   // Debe ir antes de businessRouter porque ese router contiene GET /:id.
+  app.use('/api/v1/businesses', ownerOrderCatalogRouter);
   app.use('/api/v1/businesses', businessSettingsRouter);
   app.use('/api/v1/businesses', deliverySettingsRouter);
   app.use('/api/v1/businesses', deliveryDispatchRouter);
   app.use('/api/v1/businesses', loyaltyRouter);
+  app.use('/api/v1/businesses', tablesRouter);
+  app.use('/api/v1/businesses', hoursRouter);
   app.use('/api/v1/businesses', paymentCardRouter);
   app.use('/api/v1/businesses', storeVisitRouter);
   app.use('/api/v1/businesses', googleReviewRouter);
@@ -109,8 +121,10 @@ export function createApp() {
   app.use('/api/v1/public', publicDeliveryRouter);
   app.use('/api/v1/public', publicDeliveryDispatchRouter);
   app.use('/api/v1/public', publicLoyaltyRouter);
+  app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);
+  app.use('/api/v1/dashboard', achievementsRouter);
   app.use('/api/v1/analytics', analyticsRouter);
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));

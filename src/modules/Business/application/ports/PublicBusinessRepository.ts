@@ -99,7 +99,17 @@ export interface PublicOption {
 export interface PublicBusinessRepository {
   getCatalogBySlug(slug: string): Promise<PublicBusinessCatalog | null>;
   getActiveDiscountsBySlug(slug: string): Promise<PublicDiscountPrice[] | null>;
+  /** Precios con los descuentos vigentes de un catálogo ya cargado (sin volver a leerlo). */
+  getActiveDiscountsForCatalog(catalog: PublicBusinessCatalog): Promise<PublicDiscountPrice[]>;
   getSlugByQrCodeToken(token: string): Promise<string | null>;
+  /** Slug actual del negocio del usuario, o null si aún no tiene negocio. */
+  getSlugByOwnerId(userId: string): Promise<string | null>;
+}
+
+/** Catálogo del propio negocio para capturar órdenes desde el panel. */
+export interface OwnerOrderCatalog {
+  catalog: PublicBusinessCatalog;
+  discounts: PublicDiscountPrice[];
 }
 
 export interface PublicDiscountPrice {

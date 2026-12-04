@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PublicMenuCache, type RedisCacheCommands } from './PublicMenuCache.js';
+import {
+  CachedPublicBusinessRepository,
+  PublicMenuCache,
+  type RedisCacheCommands,
+} from './PublicMenuCache.js';
+import type { PublicBusinessRepository } from '../../application/ports/PublicBusinessRepository.js';
 
 const catalog = {
   business: {
@@ -69,5 +74,69 @@ describe('PublicMenuCache', () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual([catalog, catalog]);
     expect(loader).toHaveBeenCalledOnce();
+  });
+});
+
+describe('CachedPublicBusinessRepository discounts', () => {
+  it('prices discounts from the cached catalog instead of rebuilding it from PostgreSQL', async () => {
+    const source = {
+      getCatalogBySlug: vi.fn().mockResolvedValue(catalog),
+      getActiveDiscountsBySlug: vi.fn(),
+      getActiveDiscountsForCatalog: vi.fn().mockResolvedValue([]),
+      getSlugByQrCodeToken: vi.fn(),
+      getSlugByOwnerId: vi.fn(),
+    } satisfies PublicBusinessRepository;
+
+    await new CachedPublicBusinessRepository(source).getActiveDiscountsBySlug('tacos');
+
+    expect(source.getActiveDiscountsBySlug).not.toHaveBeenCalled();
+    expect(source.getActiveDiscountsForCatalog).toHaveBeenCalledWith(catalog);
+  });
+});
+
+describe('PublicMenuCache rebuild after invalidation', () => {
+  it('rebuilds a hot menu once after a burst of changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeRedis();
+      const cache = new PublicMenuCache({ get: () => client });
+      const loader = vi.fn().mockResolvedValue(catalog);
+
+      cache.scheduleRebuild('tacos', loader);
+      cache.scheduleRebuild('tacos', loader);
+      cache.scheduleRebuild('Tacos', loader);
+      expect(loader).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(loader).toHaveBeenCalledOnce();
+
+      // Ya armado: la siguiente visita sale de Redis.
+      const visitLoader = vi.fn().mockResolvedValue(catalog);
+      await cache.getOrLoad('tacos', visitLoader);
+      expect(visitLoader).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does nothing without Redis', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new PublicMenuCache({ get: () => null });
+      const loader = vi.fn().mockResolvedValue(catalog);
+      cache.scheduleRebuild('tacos', loader);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(loader).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns the invalidated slug only for a cached menu', async () => {
+    const client = fakeRedis();
+    const cache = new PublicMenuCache({ get: () => client });
+    await expect(cache.invalidateBusiness('business-1')).resolves.toBeNull();
+    await cache.getOrLoad('tacos', vi.fn().mockResolvedValue(catalog));
+    await expect(cache.invalidateBusiness('business-1')).resolves.toBe('tacos');
   });
 });

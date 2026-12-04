@@ -11,6 +11,7 @@ describe('PublicBusinessController catalog visit recording', () => {
     const getCatalog = {
       execute: vi.fn().mockResolvedValue(result),
       executeSlugByQrCodeToken: vi.fn(),
+      executeForOwner: vi.fn(),
     };
     const recordVisit = { execute: vi.fn().mockResolvedValue(true) };
     const controller = new PublicBusinessController(
@@ -20,6 +21,7 @@ describe('PublicBusinessController catalog visit recording', () => {
     const response = {
       status: vi.fn().mockReturnThis(),
       json: vi.fn().mockReturnThis(),
+      setHeader: vi.fn().mockReturnThis(),
     } as unknown as Response;
     const request = {
       params: { slug: 'tacos' },
@@ -75,6 +77,29 @@ describe('PublicBusinessController catalog visit recording', () => {
     await controller.getSlugByQrCodeToken(request, response);
 
     expect(getCatalog.executeSlugByQrCodeToken).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(404);
+  });
+
+  it('serves the owner order catalog without counting it as a store visit', async () => {
+    const { controller, getCatalog, recordVisit, response, request } = setup(catalog);
+    const ownerCatalog = { catalog, discounts: [] };
+    getCatalog.executeForOwner.mockResolvedValue(ownerCatalog);
+    request.user = { id: 'user-1', name: 'Ana', email: 'ana@example.com' };
+
+    await controller.getOwnerOrderCatalog(request, response);
+
+    expect(getCatalog.executeForOwner).toHaveBeenCalledWith('user-1');
+    expect(recordVisit.execute).not.toHaveBeenCalled();
+    expect(response.json).toHaveBeenCalledWith(ownerCatalog);
+  });
+
+  it('returns 404 for the owner order catalog when the user has no business', async () => {
+    const { controller, getCatalog, response, request } = setup(catalog);
+    getCatalog.executeForOwner.mockResolvedValue(null);
+    request.user = { id: 'user-1', name: 'Ana', email: 'ana@example.com' };
+
+    await controller.getOwnerOrderCatalog(request, response);
+
     expect(response.status).toHaveBeenCalledWith(404);
   });
 });

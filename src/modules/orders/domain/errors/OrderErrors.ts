@@ -25,9 +25,29 @@ export class OrderInvalidOptionsError extends AppError {
     super('Selected product options are invalid', 400, 'ORDER_INVALID_OPTIONS');
   }
 }
+export class OrderInvalidRemovedIngredientsError extends AppError {
+  constructor(_productId: string) {
+    super(
+      'Removed ingredients must belong to the product recipe',
+      400,
+      'ORDER_INVALID_REMOVED_INGREDIENTS',
+    );
+  }
+}
+export class OrderNotHandOverableError extends AppError {
+  constructor(status: string) {
+    super(`Order in status ${status} cannot be handed over`, 409, 'ORDER_NOT_HANDOVERABLE');
+  }
+}
 export class OrderInvalidStatusTransitionError extends AppError {
   constructor(from: string, to: string) {
     super(`Order cannot change from ${from} to ${to}`, 409, 'ORDER_INVALID_STATUS_TRANSITION');
+  }
+}
+/** La cuenta de la mesa ya se cerró (se cobró): sus pedidos ya no se pueden cancelar. */
+export class OrderTableSessionClosedError extends AppError {
+  constructor() {
+    super('The table account is already closed', 409, 'ORDER_TABLE_SESSION_CLOSED');
   }
 }
 export class OrderNotEditableError extends AppError {
@@ -78,5 +98,12 @@ export class OrderTransferUnavailableError extends AppError {
       400,
       'PAYMENT_CARD_UNAVAILABLE',
     );
+  }
+}
+
+/** Un pedido de mesa se sirve en la mesa: no cambia a "para llevar". */
+export class OrderTableFulfillmentLockedError extends AppError {
+  constructor() {
+    super('Un pedido de mesa es para comer aquí.', 409, 'ORDER_TABLE_FULFILLMENT_LOCKED');
   }
 }
