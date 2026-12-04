@@ -12,7 +12,10 @@ import { productOptionRouter } from './modules/Product/presentation/http/product
 import { comboOptionRouter } from './modules/Product/presentation/http/combo-option.routes.js';
 import { globalOptionRouter } from './modules/Product/presentation/http/global-option.routes.js';
 import { createComboRouter } from './modules/Product/presentation/http/create-combo.route.js';
-import { publicBusinessRouter } from './modules/Business/presentation/http/public-business.routes.js';
+import {
+  ownerOrderCatalogRouter,
+  publicBusinessRouter,
+} from './modules/Business/presentation/http/public-business.routes.js';
 import { storeVisitRouter } from './modules/Business/presentation/http/store-visit.routes.js';
 import { auth } from './libs/auth';
 import { errorHandler } from './shared/errors/error-handler.js';
@@ -88,6 +91,7 @@ export function createApp() {
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/account', accountRouter);
   // Debe ir antes de businessRouter porque ese router contiene GET /:id.
+  app.use('/api/v1/businesses', ownerOrderCatalogRouter);
   app.use('/api/v1/businesses', businessSettingsRouter);
   app.use('/api/v1/businesses', deliverySettingsRouter);
   app.use('/api/v1/businesses', deliveryDispatchRouter);

@@ -17,6 +17,8 @@ export interface RedisCacheConnection {
 const TTL_SECONDS = 15 * 60;
 const COMMAND_TIMEOUT_MS = 250;
 const LOCK_TTL_MS = 2_000;
+/** Espera tras el último cambio del menú antes de reconstruirlo (agrupa ráfagas de cambios). */
+const REBUILD_DELAY_MS = 1_500;
 const KEY_PREFIX = 'pedilo:public-menu:v1';
 const SET_IF_CURRENT_VERSION = `
   if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -46,6 +48,7 @@ function withTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
 
 export class PublicMenuCache {
   private readonly inFlight = new Map<string, Promise<PublicBusinessCatalog | null>>();
+  private readonly rebuildTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly connection: RedisCacheConnection = redisConnection) {}
 
@@ -61,16 +64,45 @@ export class PublicMenuCache {
     return operation;
   }
 
-  async invalidateBusiness(businessId: string): Promise<void> {
+  /** Devuelve el slug invalidado, o null si el menú no estaba en caché. */
+  async invalidateBusiness(businessId: string): Promise<string | null> {
     const client = this.connection.get();
-    if (!client || !businessId) return;
+    if (!client || !businessId) return null;
     const indexKey = `${KEY_PREFIX}:business:${businessId}`;
     const slug = await withTimeout(client.get(indexKey), null);
-    if (!slug) return;
+    if (!slug) return null;
     const versionKey = `${KEY_PREFIX}:version:${slug}`;
     await withTimeout(client.incr(versionKey), 0);
     await withTimeout(client.del(indexKey), 0);
     await withTimeout(client.del(this.entryKey(slug, await this.currentVersion(client, versionKey))), 0);
+    return slug;
+  }
+
+  /**
+   * Vuelve a armar en Redis un menú que se acaba de invalidar, para que la siguiente visita (o
+   * «Nueva orden» en el panel) no pague la consulta completa a PostgreSQL. Cada cambio reinicia
+   * la espera, así que editar varios productos seguidos lo reconstruye una sola vez.
+   */
+  scheduleRebuild(
+    slug: string,
+    loader: () => Promise<PublicBusinessCatalog | null>,
+    delayMs = REBUILD_DELAY_MS,
+  ): void {
+    if (!this.connection.get()) return;
+    let safeSlug: string;
+    try {
+      safeSlug = normalizedSlug(slug);
+    } catch {
+      return;
+    }
+    clearTimeout(this.rebuildTimers.get(safeSlug));
+    const timer = setTimeout(() => {
+      this.rebuildTimers.delete(safeSlug);
+      void this.getOrLoad(safeSlug, loader).catch(() => undefined);
+    }, delayMs);
+    // No mantiene vivo el proceso (p. ej. al apagar el servidor o terminar las pruebas).
+    timer.unref?.();
+    this.rebuildTimers.set(safeSlug, timer);
   }
 
   private async load(
@@ -148,11 +180,23 @@ export class CachedPublicBusinessRepository implements PublicBusinessRepository 
     return publicMenuCache.getOrLoad(slug, () => this.source.getCatalogBySlug(slug));
   }
 
-  getActiveDiscountsBySlug(slug: string) {
-    return this.source.getActiveDiscountsBySlug(slug);
+  // Los descuentos se calculan sobre el catálogo en caché: antes cada consulta de descuentos
+  // volvía a armar el catálogo completo desde la base de datos.
+  async getActiveDiscountsBySlug(slug: string) {
+    const catalog = await this.getCatalogBySlug(slug);
+    if (!catalog) return null;
+    return this.source.getActiveDiscountsForCatalog(catalog);
+  }
+
+  getActiveDiscountsForCatalog(catalog: PublicBusinessCatalog) {
+    return this.source.getActiveDiscountsForCatalog(catalog);
   }
 
   getSlugByQrCodeToken(token: string) {
     return this.source.getSlugByQrCodeToken(token);
+  }
+
+  getSlugByOwnerId(userId: string) {
+    return this.source.getSlugByOwnerId(userId);
   }
 }

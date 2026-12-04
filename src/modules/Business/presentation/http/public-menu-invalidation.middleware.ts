@@ -2,6 +2,9 @@ import type { RequestHandler } from 'express';
 import { prisma } from '@/libs/prisma.js';
 import { publicMenuCache } from '../../infrastructure/cache/PublicMenuCache.js';
 import { createMenuResponseCache } from '@/shared/cache/CreateMenuResponseCache.js';
+import { PrismaPublicBusinessRepository } from '../../infrastructure/persistence/PrismaPublicBusinessRepository.js';
+
+const catalogSource = new PrismaPublicBusinessRepository(prisma);
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -16,7 +19,10 @@ export const invalidatePublicMenuAfterSuccess: RequestHandler = (request, respon
     if (request.user?.id) void createMenuResponseCache.invalidateUser(request.user.id);
     void businessBeforeMutation.then(async (before) => {
       const businessId = before ?? (await resolveBusinessId(request).catch(() => null));
-      if (businessId) void publicMenuCache.invalidateBusiness(businessId);
+      if (!businessId) return;
+      const slug = await publicMenuCache.invalidateBusiness(businessId);
+      // Solo los menús que estaban en caché (con visitas recientes) se vuelven a armar.
+      if (slug) publicMenuCache.scheduleRebuild(slug, () => catalogSource.getCatalogBySlug(slug));
     });
   });
   next();
