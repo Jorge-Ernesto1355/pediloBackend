@@ -22,6 +22,8 @@ export interface TransferCardSnapshot {
 
 export interface OrderItemOptionProps {
   id: string;
+  /** Opción del catálogo que se eligió (sirve para repetir el pedido). Null en combos. */
+  optionId?: string | null;
   name: string;
   groupName?: string | null;
   price: number;
