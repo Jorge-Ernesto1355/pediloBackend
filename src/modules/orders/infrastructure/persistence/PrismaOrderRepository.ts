@@ -2089,6 +2089,7 @@ async function toDomain(
       subtotal: item.subtotal.toNumber(),
       options: item.options.map((option) => ({
         id: option.id,
+        optionId: option.productOptionId ?? option.globalOptionId ?? null,
         name: option.name,
         groupName: option.groupName,
         price: option.price.toNumber(),

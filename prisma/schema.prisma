@@ -172,6 +172,26 @@ model Business {
   tableCalls         TableCall[]
   tableMoves         TableMove[]
   tableMoveRequests  TableMoveRequest[]
+  achievements       BusinessAchievement[]
+}
+
+// Logro ganado por el negocio (catálogo en src/modules/achievements/domain). `unlockedAt` es la
+// fecha real en que se cruzó la meta; un logro ganado no se pierde aunque después se cancelen
+// pedidos. `retroactive` = se detectó mucho después de ganarse (no se celebra uno por uno).
+model BusinessAchievement {
+  id          String    @id @default(cuid())
+  businessId  String
+  key         String    @db.VarChar(60)
+  unlockedAt  DateTime
+  value       Decimal   @db.Decimal(14, 2)
+  retroactive Boolean   @default(false)
+  seenAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, key])
+  @@map("business_achievements")
 }
 
 model BusinessSlugHistory {

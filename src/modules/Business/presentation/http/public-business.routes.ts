@@ -31,5 +31,9 @@ publicBusinessRouter.get('/businesses/:slug/catalog', controller.getCatalog);
 publicBusinessRouter.get('/businesses/:slug/discounts', controller.getDiscounts);
 publicBusinessRouter.get('/qr/:token', controller.getSlugByQrCodeToken);
 
+// Mismo controlador y misma caché que el menú público, pero autenticado y sin registrar visita.
+export const ownerOrderCatalogRouter = Router();
+ownerOrderCatalogRouter.get('/mine/order-catalog', requireAuth, controller.getOwnerOrderCatalog);
+
 export const storeVisitRouter = Router();
 storeVisitRouter.get('/store-visits/stats', requireAuth, statsController.get);

@@ -311,10 +311,21 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
     };
   }
 
+  async getSlugByOwnerId(userId: string): Promise<string | null> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { business: { select: { slug: true } } },
+    });
+    return user?.business?.slug ?? null;
+  }
+
   async getActiveDiscountsBySlug(slug: string): Promise<PublicDiscountPrice[] | null> {
     const catalog = await this.getCatalogBySlug(slug);
     if (!catalog) return null;
+    return this.getActiveDiscountsForCatalog(catalog);
+  }
 
+  async getActiveDiscountsForCatalog(catalog: PublicBusinessCatalog): Promise<PublicDiscountPrice[]> {
     const discounts = await this.prisma.discount.findMany({
       where: { businessId: catalog.business.id, status: DiscountStatus.ACTIVE, startsAt: { lte: new Date() }, endsAt: { gt: new Date() } },
       include: { products: true, categories: true, menus: true },

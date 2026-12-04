@@ -40,6 +40,30 @@ export class PublicBusinessController {
     }
   };
 
+  /** Catálogo del propio negocio para capturar órdenes. No cuenta como visita a la tienda. */
+  getOwnerOrderCatalog = async (request: Request, response: Response) => {
+    const userId = request.user?.id;
+    if (!userId) {
+      return response
+        .status(401)
+        .json({ error: { code: 'NOT_AUTHENTICATED', message: 'User is not authenticated' } });
+    }
+    try {
+      const result = await this.getCatalogUseCase.executeForOwner(userId);
+      if (!result) {
+        return response
+          .status(404)
+          .json({ error: { code: 'BUSINESS_NOT_FOUND', message: 'Business not found' } });
+      }
+      response.setHeader('Cache-Control', 'private, no-store');
+      return response.json(result);
+    } catch {
+      return response.status(500).json({
+        error: { code: 'INTERNAL_ERROR', message: 'Unexpected error' },
+      });
+    }
+  };
+
   getDiscounts = async (request: Request, response: Response) => {
     const parsed = businessSlugSchema.safeParse(request.params);
     if (!parsed.success) return response.status(400).json({ error: parsed.error.flatten() });
