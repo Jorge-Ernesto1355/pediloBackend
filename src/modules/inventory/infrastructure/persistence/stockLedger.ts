@@ -321,8 +321,9 @@ async function orderedLinesOf(tx: Tx, orderId: string) {
 
 /**
  * Deducts an order's ingredients. Called inside the transaction that marks the
- * order READY. READY is terminal and the ledger is unique per
- * (order, ingredient, type), so an order can never be deducted twice.
+ * order READY. The ledger is unique per (order, ingredient, type), so an order
+ * can never be deducted twice; moving it back to PREPARING returns the stock
+ * first (returnStockForOrder).
  */
 export async function consumeStockForOrder(tx: Tx, orderId: string): Promise<StockAlertNotice[]> {
   const order = await orderedLinesOf(tx, orderId);
@@ -348,6 +349,38 @@ export async function consumeStockForOrder(tx: Tx, orderId: string): Promise<Sto
     order.businessId,
     ingredientIds,
     await loadInventorySettings(tx, order.businessId),
+  );
+}
+
+/**
+ * Gives back what an order consumed when kitchen moves it from READY back to
+ * PREPARING. Uses the recorded movements (not the current recipes), so the
+ * exact quantities return even if a recipe changed meanwhile. The movements are
+ * removed so the order can be deducted again when it becomes READY once more:
+ * the ledger keeps one consumption per (order, ingredient), as if the first
+ * READY never happened.
+ */
+export async function returnStockForOrder(tx: Tx, orderId: string): Promise<StockAlertNotice[]> {
+  const movements = await tx.stockMovement.findMany({
+    where: { orderId, type: 'CONSUMPTION' },
+    select: { id: true, businessId: true, ingredientId: true, quantity: true },
+    // Fixed order so concurrent orders lock ingredient rows consistently.
+    orderBy: { ingredientId: 'asc' },
+  });
+  if (movements.length === 0) return [];
+  for (const movement of movements) {
+    await tx.ingredient.update({
+      where: { id: movement.ingredientId },
+      data: { stock: { increment: movement.quantity.negated() } },
+    });
+    await tx.stockMovement.delete({ where: { id: movement.id } });
+  }
+  const businessId = movements[0]!.businessId;
+  return evaluateStockAlerts(
+    tx,
+    businessId,
+    movements.map((movement) => movement.ingredientId),
+    await loadInventorySettings(tx, businessId),
   );
 }
 

@@ -46,6 +46,7 @@ import { calculateCustomerDiscountAmount } from '@/modules/CustomerDiscount/doma
 import { CustomerDiscountApplicationFailedError } from '@/modules/CustomerDiscount/domain/CustomerDiscountErrors.js';
 import { CustomerDisabledError } from '@/modules/Customer/domain/errors/CustomerErrors.js';
 import { resolveComboSelections } from '../../domain/comboSelection.js';
+import { isStatusChangeAllowed } from '../../domain/statusTransitions.js';
 import { trackingStateOf, type OrderTrackingRecord } from '../../domain/orderTracking.js';
 import { canRateOrder } from '@/modules/feedback/domain/orderFeedback.js';
 import { generateToken, hashToken } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -64,6 +65,7 @@ import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pr
 import {
   assertStockAvailable,
   consumeStockForOrder,
+  returnStockForOrder,
 } from '@/modules/inventory/infrastructure/persistence/stockLedger.js';
 import type { StockAlertNotice } from '@/modules/inventory/domain/stock.js';
 import { publishStockAlerts } from '@/modules/inventory/infrastructure/stockAlertPublisher.js';
@@ -90,6 +92,7 @@ import {
   loadProgramRow,
   lockRewardForRedemption,
   markRewardRedeemedInTx,
+  onOrderBackToKitchenInTx,
   onOrderCancelledInTx,
 } from '@/modules/loyalty/infrastructure/persistence/loyaltyLedger.js';
 import type { OrderStatusLoyalty } from '../../application/ports/OrderRepository.js';
@@ -1657,6 +1660,7 @@ export class PrismaOrderRepository implements OrderRepository {
           total: true,
           tableId: true,
           tableSessionId: true,
+            handedOverAt: true,
           delivery: { select: { id: true, status: true } },
           _count: { select: { statusHistory: true } },
           statusHistory: {
@@ -1679,13 +1683,12 @@ export class PrismaOrderRepository implements OrderRepository {
         if (!open.length) throw new OrderTableSessionClosedError();
       }
       if (
-        !isStatusChangeAllowed(
-          existing.status,
-          status,
-          existing.fulfillmentType === 'DELIVERY',
-          existing.delivery?.status ?? null,
-          cancellingTableOrder,
-        )
+          !isStatusChangeAllowed(existing.status, status, {
+            isDeliveryOrder: existing.fulfillmentType === 'DELIVERY',
+            deliveryStatus: existing.delivery?.status ?? null,
+            inOpenTableSession: cancellingTableOrder,
+            handedOver: existing.handedOverAt !== null,
+          })
       )
         throw new OrderInvalidStatusTransitionError(existing.status, status);
 
@@ -1699,6 +1702,8 @@ export class PrismaOrderRepository implements OrderRepository {
           status: existing.status,
           // Si otra persona lo movió a otra cuenta justo antes, no se cancela a ciegas.
           tableSessionId: existing.tableSessionId,
+            // Regresar de Listo: solo si nadie lo entregó al cliente mientras tanto.
+            ...(existing.status === 'READY' ? { handedOverAt: null } : {}),
           business: { users: { some: { id: ownerUserId } } },
         },
         data:
@@ -1749,6 +1754,18 @@ export class PrismaOrderRepository implements OrderRepository {
       // Ingredients are deducted when the order is READY, in the same transaction
       // as the status change so both succeed or fail together.
       if (status === 'READY') stockNotices = await consumeStockForOrder(tx, orderId);
+        // Cocina lo regresó de Listo a Preparando: vuelve lo que se descontó y se anula el sello
+        // que se dio al terminarlo. Al volver a Listo se descuenta y se sella otra vez.
+        const leavingReady = existing.status === 'READY' && status === 'PREPARING';
+        if (leavingReady) {
+          stockNotices = await returnStockForOrder(tx, orderId);
+          await onOrderBackToKitchenInTx(tx, {
+            businessId: existing.businessId,
+            orderId,
+            userId: ownerUserId,
+            now: updatedAt,
+          });
+        }
 
       // Tarjeta de lealtad, en la MISMA transacción:
       // - Cancelar devuelve el premio canjeado y anula un sello vigente.
@@ -2237,12 +2254,6 @@ function statusLoyalty(
   return { mode: 'AUTO', stamped, eligible: false };
 }
 
-/**
- * Reglas extra de pedidos a domicilio (los demás pedidos no cambian):
- * - "Lista" todavía no es final: se puede cancelar mientras no vaya en camino.
- * - "En camino" solo se cancela si la entrega falló (el dueño decide qué hacer).
- * - Con la entrega en manos del repartidor (PICKED_UP) no se puede cancelar.
- */
 /** Estados donde la comanda junta las rondas de una mesa; en el historial van sueltos. */
 const GROUPABLE_STATUSES: readonly OrderStatus[] = [
   'PENDING_APPROVAL',
@@ -2274,38 +2285,6 @@ const kitchenActiveFilter: Prisma.OrderWhereInput[] = [
 function isGroupableStatus(status: OrderStatus | undefined): boolean {
   return status === undefined || GROUPABLE_STATUSES.includes(status);
 }
-
-function isStatusChangeAllowed(
-  from: OrderStatus,
-  to: OrderStatus,
-  isDeliveryOrder: boolean,
-  deliveryStatus: string | null,
-  inOpenTableSession = false,
-): boolean {
-  if (to === 'CANCELLED' && deliveryStatus === 'PICKED_UP') return false;
-  if (allowedTransitions[from].includes(to)) return true;
-  // Cuenta de mesa abierta: el mesero puede quitar un pedido ya servido ("Listo") antes de
-  // cobrar (se equivocaron de platillo, el cliente no lo quiso…). Queda registrado quién.
-  if (inOpenTableSession && to === 'CANCELLED' && from === 'READY') return true;
-  if (!isDeliveryOrder || to !== 'CANCELLED') return false;
-  if (from === 'READY') return true;
-  if (from === 'OUT_FOR_DELIVERY') return deliveryStatus === 'FAILED';
-  return false;
-}
-
-const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
-  PENDING: ['PREPARING', 'CANCELLED'],
-  PREPARING: ['READY', 'CANCELLED'],
-  READY: [],
-  // Estados de entrega a domicilio: solo los mueve el flujo de entregas, nunca este endpoint.
-  OUT_FOR_DELIVERY: [],
-  DELIVERED: [],
-  CANCELLED: [],
-  // Pedidos por QR de mesa: solo salen de aquí con "Aceptar" o "Rechazar" (approve/reject),
-  // nunca con este endpoint, para registrar quién lo decidió.
-  PENDING_APPROVAL: [],
-  REJECTED: [],
-};
 
 async function toDomain(
   row: Prisma.OrderGetPayload<{ include: typeof orderInclude }>,
