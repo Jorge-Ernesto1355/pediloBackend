@@ -176,6 +176,7 @@ async function toDomain(
       id: category.id,
       name: category.name,
       description: category.description,
+      packagingPrice: category.packagingPrice?.toNumber?.() ?? null,
       sortOrder: category.sortOrder,
       isActive: category.isActive,
       products: await Promise.all(
@@ -187,6 +188,7 @@ async function toDomain(
           name: product.name,
           description: product.description,
           price: product.price.toNumber(),
+          packagingPrice: product.packagingPrice?.toNumber?.() ?? null,
           imageUrl: await resolveProductImageUrl(product.imageUrl),
           imageBlurUrl: product.imageBlurUrl,
           sortOrder: product.sortOrder,

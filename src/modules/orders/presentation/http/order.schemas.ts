@@ -99,6 +99,8 @@ export const createRestaurantOrderSchema = z
     loyaltyRewardId: z.string().trim().min(1).max(128).optional(),
     /** Pedido del mesero para una mesa: entra aceptado a la cuenta de la mesa. */
     tableId: z.string().trim().min(1).max(128).optional(),
+    /** Para llevar: el personal quita el cobro de desechables (el cliente trae su recipiente). */
+    packagingWaived: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -143,6 +145,7 @@ export const updateOrderSchema = z
     customerId: z.string().trim().min(1).nullable().optional(),
     fulfillmentType: z.enum(['DINE_IN', 'PICKUP']).optional(),
     paymentMethod: z.enum(['CASH', 'TRANSFER']).optional(),
+    packagingWaived: z.boolean().optional(),
     items: z.array(updateItemSchema).min(1).max(100),
   })
   .strict();

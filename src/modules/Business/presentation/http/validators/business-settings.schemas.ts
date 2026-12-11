@@ -13,7 +13,7 @@ export const createBusinessSettingsSchema = z
     currency: z.enum(['MXN', 'USD']).default('MXN'),
     phone: nullablePhone.optional().default(null),
     whatsapp: nullablePhone.optional().default(null),
-    address: nullableText.optional().default(null), 
+    address: nullableText.optional().default(null),
     timezone: timezoneSchema.default('America/Mazatlan'),
   })
   .strict();
@@ -25,6 +25,8 @@ export const updateBusinessSettingsSchema = z
     whatsapp: nullablePhone.optional(),
     address: nullableText.optional(),
     timezone: timezoneSchema.optional(),
+    /** Cobrar desechables en pedidos para llevar y a domicilio. */
+    packagingEnabled: z.boolean().optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {

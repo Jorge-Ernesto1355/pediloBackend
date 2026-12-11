@@ -16,6 +16,7 @@ export class CreateCategory {
       menuId: dto.menuId,
       name: dto.name,
       description: dto.description,
+      packagingPrice: dto.packagingPrice,
     });
   }
 }

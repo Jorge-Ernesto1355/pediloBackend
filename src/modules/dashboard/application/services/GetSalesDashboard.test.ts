@@ -29,6 +29,18 @@ describe('GetSalesDashboard sales contract', () => {
       ordersCount: 2,
       historicalSales: 9876.5,
       historicalOrderCount: 42,
+      packagingFees: 0,
     });
+  });
+
+  it('reports packaging fees charged in the period, rounded', async () => {
+    const result = await execute('today', {
+      current: { total: 93, orderCount: 1, packagingFees: 8.004 },
+      historical: { total: 93, orderCount: 1 },
+      timezone: 'America/Mazatlan',
+    });
+
+    expect(result.packagingFees).toBe(8);
+    expect(result.total).toBe(93);
   });
 });

@@ -238,7 +238,7 @@ export class ProductController {
   };
 
   private handleError(response: Response, error: unknown) {
-    console.log(error)
+    console.log(error);
     if (error instanceof ProductError)
       return response
         .status(error.httpStatus)
@@ -270,6 +270,13 @@ function parseMultipartBody(body: Record<string, unknown>): Record<string, unkno
       const value = Number(normalized[field]);
       if (Number.isFinite(value)) normalized[field] = value;
     }
+  }
+  // Multipart: "" = heredar el desechable de la categoría.
+  if (typeof normalized.packagingPrice === 'string') {
+    const raw = normalized.packagingPrice.trim();
+    const value = Number(raw);
+    normalized.packagingPrice =
+      raw === '' || raw === 'null' ? null : Number.isFinite(value) ? value : raw;
   }
   for (const field of ['active', 'isAvailable']) {
     if (normalized[field] === 'true') normalized[field] = true;

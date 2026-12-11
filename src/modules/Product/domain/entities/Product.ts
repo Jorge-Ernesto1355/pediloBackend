@@ -35,6 +35,8 @@ export interface ProductProps {
   name: string;
   description: string | null;
   price: number;
+  /** Desechable propio para llevar/domicilio; null = el de su categoría. */
+  packagingPrice?: number | null;
   imageUrl: string | null;
   imageBlurUrl?: string | null;
   sortOrder: number;

@@ -11,6 +11,7 @@ const saleStatuses = ['PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'DELIVERED'];
 
 interface TotalRow {
   currentTotal: Prisma.Decimal | number | null;
+  currentPackaging?: Prisma.Decimal | number | null;
   currentCount: bigint | number;
 }
 
@@ -46,7 +47,8 @@ export class PrismaSalesRepository implements SalesRepository {
     const totals = await this.prisma.$queryRaw<TotalRow[]>(Prisma.sql`
       SELECT
         COALESCE(SUM(o."total") FILTER (WHERE o."createdAt" >= ${current.start} AND o."createdAt" < ${current.end}), 0) AS "currentTotal",
-        COUNT(*) FILTER (WHERE o."createdAt" >= ${current.start} AND o."createdAt" < ${current.end}) AS "currentCount"
+        COUNT(*) FILTER (WHERE o."createdAt" >= ${current.start} AND o."createdAt" < ${current.end}) AS "currentCount",
+        COALESCE(SUM(o."packagingFee") FILTER (WHERE o."createdAt" >= ${current.start} AND o."createdAt" < ${current.end}), 0) AS "currentPackaging"
       FROM "Order" o
       WHERE o."businessId" = ${business.businessId}
         AND o."status" IN (${statuses})
@@ -71,7 +73,11 @@ export class PrismaSalesRepository implements SalesRepository {
     const row = totals[0];
     const historicalRow = historical[0];
     return {
-      current: { total: toNumber(row?.currentTotal), orderCount: toNumber(row?.currentCount) },
+      current: {
+        total: toNumber(row?.currentTotal),
+        orderCount: toNumber(row?.currentCount),
+        packagingFees: toNumber(row?.currentPackaging),
+      },
       historical: {
         total: toNumber(historicalRow?.historicalTotal),
         orderCount: toNumber(historicalRow?.historicalCount),

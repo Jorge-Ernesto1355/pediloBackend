@@ -22,6 +22,7 @@ const categorySelect = {
   menuId: true,
   name: true,
   description: true,
+  packagingPrice: true,
   sortOrder: true,
   isActive: true,
   createdAt: true,
@@ -45,6 +46,7 @@ export class PrismaCategoryRepository implements CategoryRepository {
           menuId: input.menuId,
           name: input.name,
           description: input.description,
+          packagingPrice: input.packagingPrice || null,
           sortOrder: (aggregate._max.sortOrder ?? -1) + 1,
         },
         select: categorySelect,
@@ -73,7 +75,13 @@ export class PrismaCategoryRepository implements CategoryRepository {
     if (!existing) return null;
     const row = await this.prisma.category.update({
       where: { id },
-      data: input,
+      // 0 equivale a "sin cobro": se guarda como null.
+      data: {
+        ...input,
+        ...(input.packagingPrice !== undefined
+          ? { packagingPrice: input.packagingPrice || null }
+          : {}),
+      },
       select: categorySelect,
     });
     return toDomain(row);
@@ -202,6 +210,7 @@ function toDomain(row: Prisma.CategoryGetPayload<{ select: typeof categorySelect
     menuId: row.menuId,
     name: row.name,
     description: row.description,
+    packagingPrice: row.packagingPrice?.toNumber?.() ?? null,
     sortOrder: row.sortOrder,
     isActive: row.isActive,
     createdAt: row.createdAt,

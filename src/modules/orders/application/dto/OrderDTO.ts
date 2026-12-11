@@ -45,6 +45,8 @@ export interface CreateOrderDTO {
   loyaltyRewardId?: string;
   /** Pedido del mesero para una mesa: entra ya aceptado a la cuenta abierta de la mesa. */
   tableId?: string;
+  /** Solo "Nueva orden": el personal quita el cobro de desechables. */
+  packagingWaived?: boolean;
 }
 export interface ListOrdersDTO {
   businessId: string;
@@ -73,6 +75,8 @@ export interface UpdateOrderDTO {
   customerId?: string | null;
   fulfillmentType?: OrderFulfillmentType;
   paymentMethod?: OrderPaymentMethod;
+  /** El personal quita (true) o vuelve a cobrar (false) los desechables. */
+  packagingWaived?: boolean;
   items: {
     id?: string;
     productId: string;

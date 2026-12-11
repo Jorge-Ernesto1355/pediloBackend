@@ -4,6 +4,8 @@ export interface CategoryProps {
   menuId: string;
   name: string;
   description?: string | null;
+  /** Desechable por pieza para llevar/domicilio que heredan sus productos (null = sin cobro). */
+  packagingPrice?: number | null;
   sortOrder: number;
   isActive: boolean;
   createdAt: Date;

@@ -51,6 +51,7 @@ import {
   type RemovedIngredient,
 } from '../../domain/removedIngredients.js';
 import { normalizeItemNote } from '../../domain/itemNotes.js';
+import { packagingApplies, packagingFee, packagingUnitPrice } from '../../domain/packaging.js';
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
@@ -241,7 +242,11 @@ export class PrismaOrderRepository implements OrderRepository {
         async (tx) => {
           const business = await tx.business.findUnique({
             where: { id: businessId },
-            select: { id: true, paymentCard: { where: { isActive: true } } },
+            select: {
+              id: true,
+              paymentCard: { where: { isActive: true } },
+              settings: { select: { packagingEnabled: true } },
+            },
           });
           if (!business) throw new OrderBusinessNotFoundError();
           if (input.paymentMethod === 'TRANSFER' && !business.paymentCard) {
@@ -261,11 +266,19 @@ export class PrismaOrderRepository implements OrderRepository {
           // Por QR (comensal) espera al mesero; el mesero lo crea ya aceptado.
           const initialStatus: PrismaOrderStatus =
             tableOrder && source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
+          // Desechables: solo para llevar / a domicilio y si el negocio los cobra.
+          const chargesPackaging = packagingApplies({
+            enabled: business.settings?.packagingEnabled ?? false,
+            fulfillmentType: tableOrder ? 'DINE_IN' : (input.fulfillmentType ?? 'DINE_IN'),
+            isTableOrder: Boolean(tableOrder),
+          });
+          const packagingWaived =
+            source === 'RESTAURANT' && chargesPackaging && input.packagingWaived === true;
           const productIds = input.items.map((item) => item.productId);
           const products = await tx.product.findMany({
             where: { id: { in: productIds }, businessId, isAvailable: true },
             include: {
-              category: { select: { menuId: true } },
+              category: { select: { menuId: true, packagingPrice: true } },
               optionGroups: { include: { options: true } },
               globalOptionGroups: { include: { group: { include: { options: true } } } },
               comboOptionGroups: { include: { products: { include: { product: true } } } },
@@ -312,6 +325,7 @@ export class PrismaOrderRepository implements OrderRepository {
             options: OrderItemOptionInput[];
             removedIngredients: RemovedIngredient[];
             notes: string | null;
+            packagingUnitPrice: number;
           }[] = [];
           for (const requested of input.items) {
             const product = productMap.get(requested.productId);
@@ -437,6 +451,12 @@ export class PrismaOrderRepository implements OrderRepository {
               ],
               removedIngredients,
               notes: normalizeItemNote(requested.notes) ?? null,
+              packagingUnitPrice: chargesPackaging
+                ? packagingUnitPrice(
+                    product.packagingPrice?.toNumber?.(),
+                    product.category?.packagingPrice?.toNumber?.(),
+                  )
+                : 0,
             });
           }
           if (source === 'PUBLIC')
@@ -550,6 +570,8 @@ export class PrismaOrderRepository implements OrderRepository {
               options: [REWARD_ITEM_OPTION],
               removedIngredients: [],
               notes: null,
+              // El regalo no cobra desechable.
+              packagingUnitPrice: 0,
             };
           }
           const orderSubtotal = round2(subtotal + (rewardItem?.subtotal ?? 0));
@@ -621,6 +643,7 @@ export class PrismaOrderRepository implements OrderRepository {
               }
             }
           }
+          const orderPackagingFee = packagingFee(items, packagingWaived);
           const order = await tx.order.create({
             data: {
               businessId,
@@ -634,7 +657,12 @@ export class PrismaOrderRepository implements OrderRepository {
               discountAmount,
               loyaltyRewardId: loyaltyReward?.id ?? null,
               loyaltyDiscountAmount,
-              total: Math.max(0, round2(orderSubtotal - discountAmount - loyaltyDiscountAmount)),
+              total: round2(
+                Math.max(0, round2(orderSubtotal - discountAmount - loyaltyDiscountAmount)) +
+                  orderPackagingFee,
+              ),
+              packagingFee: orderPackagingFee,
+              packagingWaived,
               customerName: input.customer.name,
               customerPhone: input.customer.phone,
               idempotencyKey,
@@ -1072,10 +1100,24 @@ export class PrismaOrderRepository implements OrderRepository {
           throw new OrderTableFulfillmentLockedError();
 
         const productIds = input.items.map((item) => item.productId);
+        const packagingSettings = tx.businessSettings?.findUnique
+          ? await tx.businessSettings.findUnique({
+              where: { businessId: existing.businessId },
+              select: { packagingEnabled: true },
+            })
+          : null;
+        const nextFulfillment = input.fulfillmentType ?? existing.fulfillmentType;
+        const chargesPackaging = packagingApplies({
+          enabled: packagingSettings?.packagingEnabled ?? false,
+          fulfillmentType: nextFulfillment,
+          isTableOrder: Boolean(existing.tableId),
+        });
+        const packagingWaived =
+          chargesPackaging && (input.packagingWaived ?? existing.packagingWaived ?? false);
         const products = await tx.product.findMany({
           where: { id: { in: productIds }, businessId: existing.businessId, isAvailable: true },
           include: {
-            category: { select: { menuId: true } },
+            category: { select: { menuId: true, packagingPrice: true } },
             optionGroups: { include: { options: true } },
               globalOptionGroups: { include: { group: { include: { options: true } } } },
             comboOptionGroups: { include: { products: { include: { product: true } } } },
@@ -1141,6 +1183,7 @@ export class PrismaOrderRepository implements OrderRepository {
           removedIngredients: RemovedIngredient[] | undefined;
           /** undefined: renglón existente que conserva su comentario. */
           notes: string | null | undefined;
+          packagingUnitPrice: number;
         }> = [];
 
         for (const requested of input.items) {
@@ -1303,6 +1346,12 @@ export class PrismaOrderRepository implements OrderRepository {
                 ],
             removedIngredients,
             notes: normalizeItemNote(requested.notes),
+            packagingUnitPrice: chargesPackaging
+              ? packagingUnitPrice(
+                  product.packagingPrice?.toNumber?.(),
+                  product.category?.packagingPrice?.toNumber?.(),
+                )
+              : 0,
           });
         }
 
@@ -1332,7 +1381,11 @@ export class PrismaOrderRepository implements OrderRepository {
               },
             )
           : 0;
-        const total = Math.max(0, round2(subtotal - discountAmount - loyaltyDiscountAmount));
+        const orderPackagingFee = packagingFee(builtItems, packagingWaived);
+        const total = round2(
+          Math.max(0, round2(subtotal - discountAmount - loyaltyDiscountAmount)) +
+            orderPackagingFee,
+        );
         const before = {
           customerName: existing.customerName,
           customerPhone: existing.customerPhone,
@@ -1358,6 +1411,7 @@ export class PrismaOrderRepository implements OrderRepository {
           subtotal: existing.subtotal.toNumber(),
           discountAmount: existing.discountAmount.toNumber(),
           loyaltyDiscountAmount: existing.loyaltyDiscountAmount.toNumber(),
+          packagingFee: existing.packagingFee?.toNumber?.() ?? 0,
           total: existing.total.toNumber(),
         };
         const after = {
@@ -1384,6 +1438,7 @@ export class PrismaOrderRepository implements OrderRepository {
           subtotal,
           discountAmount,
           loyaltyDiscountAmount,
+          packagingFee: orderPackagingFee,
           total,
         };
         const changed = await tx.order.updateMany({
@@ -1404,6 +1459,8 @@ export class PrismaOrderRepository implements OrderRepository {
             subtotal,
             discountAmount,
             loyaltyDiscountAmount,
+            packagingFee: orderPackagingFee,
+            packagingWaived,
             total,
             version: { increment: 1 },
           },
@@ -1434,6 +1491,7 @@ export class PrismaOrderRepository implements OrderRepository {
             discountLabel: item.discountLabel,
             quantity: item.quantity,
             subtotal: item.subtotal,
+            packagingUnitPrice: item.packagingUnitPrice,
           };
           if (item.id) {
             await tx.orderItem.update({
@@ -2122,12 +2180,15 @@ async function toDomain(
         name: removed.name,
       })),
       notes: item.notes ?? null,
+      packagingUnitPrice: item.packagingUnitPrice?.toNumber?.() ?? 0,
     })),
     statusHistory: row.statusHistory.map((entry) => ({
       status: entry.status as OrderStatus,
       createdAt: entry.createdAt,
     })),
     deliveryFee: row.deliveryFee?.toNumber?.() ?? 0,
+    packagingFee: row.packagingFee?.toNumber?.() ?? 0,
+    packagingWaived: row.packagingWaived ?? false,
     delivery:
       row.fulfillmentType === 'DELIVERY' &&
       row.deliveryAddress &&

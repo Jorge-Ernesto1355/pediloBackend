@@ -305,6 +305,10 @@ model BusinessSettings {
   // Mesas: si es true, el comensal no puede abrir la cuenta con su pedido (el mesero la activa).
   tableActivationRequired Boolean @default(false)
 
+  // Desechables: si es true, los pedidos para llevar y a domicilio cobran el desechable de cada
+  // producto (Product.packagingPrice o, si no tiene, el de su categoría). En mesa nunca se cobra.
+  packagingEnabled Boolean @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -345,10 +349,12 @@ model Category {
   businessId String
   menuId     String
 
-  name        String
-  description String?
-  sortOrder   Int     @default(0)
-  isActive    Boolean @default(true)
+  name           String
+  description    String?
+  sortOrder      Int      @default(0)
+  isActive       Boolean  @default(true)
+  /// Desechable por pieza para llevar/domicilio que heredan sus productos (null = sin cobro).
+  packagingPrice Decimal? @db.Decimal(10, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -370,10 +376,12 @@ model Product {
   businessId String
   categoryId String
 
-  name        String
-  type        ProductType @default(PRODUCT)
-  description String?
-  price       Decimal     @db.Decimal(10, 2)
+  name           String
+  type           ProductType @default(PRODUCT)
+  description    String?
+  price          Decimal     @db.Decimal(10, 2)
+  /// Desechable por pieza propio del producto; null = el de su categoría.
+  packagingPrice Decimal?    @db.Decimal(10, 2)
 
   imageUrl      String?
   imageBlurUrl  String?
@@ -607,9 +615,16 @@ model Order {
 
   // Premio de lealtad canjeado en este pedido (copia histórica: se conserva aunque el
   // pedido se cancele y el premio vuelva a estar disponible) y cuánto descontó.
-  // total = subtotal - discountAmount - loyaltyDiscountAmount.
+  // total = subtotal - discountAmount - loyaltyDiscountAmount + packagingFee.
   loyaltyRewardId       String?
   loyaltyDiscountAmount Decimal @default(0) @db.Decimal(10, 2)
+
+  // Desechables de un pedido para llevar o a domicilio (suma de OrderItem.packagingUnitPrice ×
+  // cantidad). Es del restaurante, así que va dentro de total (a diferencia del envío).
+  // packagingWaived: el personal quitó el cobro (el cliente trae su recipiente, etc.); la
+  // cocina sigue sabiendo cuántos desechables empacar.
+  packagingFee    Decimal @default(0) @db.Decimal(10, 2)
+  packagingWaived Boolean @default(false)
 
   // Servicio en mesa. tableId es una copia histórica (la mesa donde se sirve el pedido; cambia
   // si se mueve la cuenta). tableSessionId es la cuenta abierta a la que suma. Pedidos del QR
@@ -845,6 +860,8 @@ model OrderItem {
   discountLabel      String?
   /// Comentario de cocina del renglón ("semi dorado"); la comanda lo muestra como etiqueta.
   notes              String? @db.VarChar(50)
+  /// Desechable por pieza que aplicaba al pedirse (0 en mesa o sin cobro de desechables).
+  packagingUnitPrice Decimal @default(0) @db.Decimal(10, 2)
 
   order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product  Product   @relation(fields: [productId], references: [id])

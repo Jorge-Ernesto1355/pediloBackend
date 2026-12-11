@@ -7,6 +7,7 @@ export interface CreateProductRepositoryInput {
   name: string;
   description?: string | null;
   price: number;
+  packagingPrice?: number | null;
   imageUrl?: string | null;
   imageBlurUrl?: string | null;
   imagePublicId?: string | null;
@@ -23,6 +24,7 @@ export interface UpdateProductRepositoryInput {
   name?: string;
   description?: string | null;
   price?: number;
+  packagingPrice?: number | null;
   imageUrl?: string | null;
   imageBlurUrl?: string | null;
   imagePublicId?: string | null;

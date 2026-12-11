@@ -8,6 +8,7 @@ import {
 import { resolveProductImageUrl } from '@/shared/images/product-image.js';
 import { bestDiscountFor, formatLabel } from '@/modules/Discount/domain/pricing.js';
 import { isDeliveryAvailable } from '@/modules/delivery/domain/deliverySettings.js';
+import { packagingUnitPrice } from '@/modules/orders/domain/packaging.js';
 import { parseFeeConfig } from '@/modules/delivery/domain/feePolicy.js';
 
 const catalogInclude = {
@@ -133,8 +134,10 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
         deliveryEnabled: true,
         maxDeliveryKm: true,
         deliveryFeeConfig: true,
+        packagingEnabled: true,
       },
     });
+    const packagingEnabled = settings?.packagingEnabled ?? false;
     const deliveryAvailable = isDeliveryAvailable({
       enabled: settings?.deliveryEnabled ?? false,
       origin: row.ubicationMaps
@@ -170,6 +173,7 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
           enabled: deliveryAvailable,
           maxDeliveryKm: deliveryAvailable ? (settings?.maxDeliveryKm?.toNumber() ?? null) : null,
         },
+        packagingEnabled,
         ubicationMaps: row.ubicationMaps
           ? {
               latitude: row.ubicationMaps.latitude.toNumber(),
@@ -218,6 +222,13 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
                   priceFinal: product.price.toNumber(),
                   price_original: product.price.toNumber(),
                   price_final: product.price.toNumber(),
+                  // Desechable por pieza si el pedido es para llevar o a domicilio.
+                  packagingPrice: packagingEnabled
+                    ? packagingUnitPrice(
+                        product.packagingPrice?.toNumber?.(),
+                        category.packagingPrice?.toNumber?.(),
+                      )
+                    : 0,
                   discount: null,
                   imageUrl: await resolveProductImageUrl(product.imageUrl),
                   sortOrder: product.sortOrder,

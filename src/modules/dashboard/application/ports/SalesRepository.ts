@@ -6,7 +6,8 @@ export interface SalesTotals {
 }
 
 export interface SalesAggregation {
-  current: SalesTotals;
+  /** packagingFees: desechables cobrados en el periodo (ya incluidos en total). */
+  current: SalesTotals & { packagingFees?: number };
   historical: SalesTotals;
   timezone: string;
 }

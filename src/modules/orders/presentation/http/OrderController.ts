@@ -104,6 +104,7 @@ export class OrderController {
           notes: body.data.notes,
           loyaltyRewardId: body.data.loyaltyRewardId,
           tableId: body.data.tableId,
+          packagingWaived: body.data.packagingWaived,
         },
         idempotencyKey,
       )
