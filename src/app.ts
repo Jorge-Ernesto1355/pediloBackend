@@ -61,6 +61,10 @@ import {
   googleReviewRouter,
   googleReviewTrackingRouter,
 } from './modules/GoogleReviews/presentation/http/google-review.routes.js';
+import {
+  feedbackRouter,
+  publicFeedbackRouter,
+} from './modules/feedback/presentation/http/feedback.routes.js';
 export function createApp() {
   const app = express();
   // Render terminates TLS in its load balancer and forwards the client address.
@@ -108,6 +112,8 @@ export function createApp() {
   app.use('/api/v1/businesses', paymentCardRouter);
   app.use('/api/v1/businesses', storeVisitRouter);
   app.use('/api/v1/businesses', googleReviewRouter);
+  // Opiniones de clientes: antes de businessRouter (tiene GET /:id).
+  app.use('/api/v1/businesses', feedbackRouter);
   // Public menu checkout must be reachable without a restaurant session.
   app.use('/api/v1/businesses', publicOrderRouter);
   // Must precede businessRouter: that router has a generic GET /:id route.
@@ -129,6 +135,7 @@ export function createApp() {
   app.use('/api/v1/public', publicDeliveryDispatchRouter);
   app.use('/api/v1/public', publicLoyaltyRouter);
   app.use('/api/v1/public', publicOrderTrackingRouter);
+  app.use('/api/v1/public', publicFeedbackRouter);
   app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);

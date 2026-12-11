@@ -181,6 +181,7 @@ model Business {
   tableMoves         TableMove[]
   tableMoveRequests  TableMoveRequest[]
   achievements       BusinessAchievement[]
+  orderFeedback      OrderFeedback[]
 }
 
 // Logro ganado por el negocio (catálogo en src/modules/achievements/domain). `unlockedAt` es la
@@ -669,6 +670,7 @@ model Order {
   table            DiningTable?         @relation(fields: [tableId], references: [id], onDelete: SetNull)
   tableSession     TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   dinerSession     DinerSession?        @relation(fields: [dinerSessionId], references: [id], onDelete: SetNull)
+  feedback         OrderFeedback?
 
   @@unique([businessId, orderNumber])
   @@unique([businessId, idempotencyKey])
@@ -679,6 +681,38 @@ model Order {
   @@index([tableSessionId, status])
   @@index([dinerSessionId, status])
   @@index([tableId])
+}
+
+// Opinión privada del cliente sobre su pedido (menú público): la deja desde el seguimiento,
+// con la misma llave, una vez que el pedido está listo o entregado. Solo la ve el restaurante.
+// resolvedAt: el restaurante ya atendió una opinión baja (p. ej. le escribió por WhatsApp).
+model OrderFeedback {
+  id               String               @id @default(cuid())
+  businessId       String
+  orderId          String               @unique
+  rating           Int
+  issues           OrderFeedbackIssue[]
+  comment          String?              @db.VarChar(280)
+  createdAt        DateTime             @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@index([businessId, resolvedAt, rating])
+}
+
+enum OrderFeedbackIssue {
+  SLOW
+  COLD
+  MISSING_ITEM
+  WRONG_ITEM
+  TASTE
+  PORTION
+  PACKAGING
+  SERVICE
 }
 
 model OrderModification {
