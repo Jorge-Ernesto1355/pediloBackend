@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import {
   aggregateRequirements,
   computeStockLevel,
+  effectiveProductRecipe,
   isHighConsumption,
   isWorseLevel,
   lowStockThreshold,
@@ -120,6 +121,36 @@ export async function loadRecipeBook(
     push(book.byProductOption, row.productOptionId, line);
     push(book.byGlobalOption, row.globalOptionId, line);
   }
+  // Recetas globales ligadas: forman parte de la receta del producto (y de lo que se puede
+  // quitar con "Sin …"); la receta propia manda si repite un ingrediente.
+  const links =
+    productIds.length > 0
+      ? await tx.productRecipeTemplate.findMany({
+          where: { productId: { in: productIds }, template: { businessId } },
+          select: {
+            productId: true,
+            template: {
+              select: { recipeItems: { select: { ingredientId: true, quantity: true } } },
+            },
+          },
+        })
+      : [];
+  const templatesByProduct = new Map<string, RecipeLine[][]>();
+  for (const link of links) {
+    const lines = link.template.recipeItems.map((item) => ({
+      ingredientId: item.ingredientId,
+      quantity: item.quantity.toNumber(),
+    }));
+    templatesByProduct.set(link.productId, [
+      ...(templatesByProduct.get(link.productId) ?? []),
+      lines,
+    ]);
+  }
+  for (const [productId, templates] of templatesByProduct)
+    book.byProduct.set(
+      productId,
+      effectiveProductRecipe(book.byProduct.get(productId) ?? [], templates),
+    );
   return book;
 }
 

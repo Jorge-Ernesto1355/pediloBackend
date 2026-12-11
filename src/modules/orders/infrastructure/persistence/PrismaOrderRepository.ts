@@ -272,6 +272,17 @@ export class PrismaOrderRepository implements OrderRepository {
               recipeItems: {
                 select: { ingredientId: true, ingredient: { select: { name: true } } },
               },
+              recipeTemplates: {
+                select: {
+                  template: {
+                    select: {
+                      recipeItems: {
+                        select: { ingredientId: true, ingredient: { select: { name: true } } },
+                      },
+                    },
+                  },
+                },
+              },
             },
           });
           const menuDiscounts = tx.discount?.findMany
@@ -322,7 +333,7 @@ export class PrismaOrderRepository implements OrderRepository {
             if ((product.comboOptionGroups ?? []).length > 0 && !comboSelections)
               throw new OrderInvalidOptionsError(product.id);
             const removedIngredients = resolveRemovedIngredients(
-              recipeIngredientsOf(product),
+              removableIngredientsOf(product),
               requested.removedIngredientIds,
             );
             if (!removedIngredients) throw new OrderInvalidRemovedIngredientsError(product.id);
@@ -1066,6 +1077,17 @@ export class PrismaOrderRepository implements OrderRepository {
             comboOptionGroups: { include: { products: { include: { product: true } } } },
             comboIncludes: { include: { product: true } },
             recipeItems: { select: { ingredientId: true, ingredient: { select: { name: true } } } },
+            recipeTemplates: {
+              select: {
+                template: {
+                  select: {
+                    recipeItems: {
+                      select: { ingredientId: true, ingredient: { select: { name: true } } },
+                    },
+                  },
+                },
+              },
+            },
           },
         });
         const discounts = tx.discount?.findMany
@@ -1152,7 +1174,7 @@ export class PrismaOrderRepository implements OrderRepository {
           const removedIngredients = preservePreviousRemovals
             ? undefined
             : resolveRemovedIngredients(
-                recipeIngredientsOf(product),
+                removableIngredientsOf(product),
                 requested.removedIngredientIds,
               );
           if (removedIngredients === null) throw new OrderInvalidRemovedIngredientsError(product.id);
@@ -1948,16 +1970,6 @@ type OrderItemOptionInput = {
   productOptionId?: string | null;
   globalOptionId?: string | null;
 };
-
-/** Receta propia del producto (sin la de sus extras): lo único que se puede quitar. */
-function recipeIngredientsOf(product: {
-  recipeItems?: { ingredientId: string; ingredient: { name: string } }[];
-}) {
-  return (product.recipeItems ?? []).map((line) => ({
-    ingredientId: line.ingredientId,
-    name: line.ingredient.name,
-  }));
-}
 
 function globalOptionIdsOf(product: {
   globalOptionGroups?: { group: { options: { id: string }[] } }[];

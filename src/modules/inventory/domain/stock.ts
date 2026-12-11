@@ -64,6 +64,23 @@ export function isHighConsumption(
 
 export type RecipeLine = { ingredientId: string; quantity: number };
 
+/**
+ * Receta que un producto gasta al venderse: la de sus recetas globales (si dos traen el mismo
+ * ingrediente, se suman) y encima la suya propia, que manda cuando repite un ingrediente. Así
+ * un producto puede usar "Base gordita" y pedir más queso que la receta.
+ */
+export function effectiveProductRecipe(own: RecipeLine[], templates: RecipeLine[][]): RecipeLine[] {
+  const totals = new Map<string, number>();
+  for (const template of templates)
+    for (const { ingredientId, quantity } of template)
+      totals.set(ingredientId, (totals.get(ingredientId) ?? 0) + quantity);
+  for (const { ingredientId, quantity } of own) totals.set(ingredientId, quantity);
+  return [...totals].map(([ingredientId, quantity]) => ({
+    ingredientId,
+    quantity: roundQuantity(quantity),
+  }));
+}
+
 export type OrderedLine = {
   productId: string;
   quantity: number;

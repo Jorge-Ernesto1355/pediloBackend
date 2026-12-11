@@ -1,4 +1,5 @@
 import { DiscountStatus, Prisma, PrismaClient } from '@prisma/client';
+import { removableIngredientsOf } from '@/modules/orders/domain/removedIngredients.js';
 import {
   PublicBusinessCatalog,
   PublicDiscountPrice,
@@ -46,6 +47,21 @@ const catalogInclude = {
                   options: {
                     where: { isAvailable: true },
                     orderBy: [{ sortOrder: 'asc' as const }, { createdAt: 'asc' as const }],
+                  },
+                },
+              },
+              // Lo que se puede quitar ("Sin cebolla"): solo nombres.
+              recipeItems: {
+                select: { ingredientId: true, ingredient: { select: { name: true } } },
+              },
+              recipeTemplates: {
+                select: {
+                  template: {
+                    select: {
+                      recipeItems: {
+                        select: { ingredientId: true, ingredient: { select: { name: true } } },
+                      },
+                    },
                   },
                 },
               },
@@ -310,6 +326,7 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
                         })),
                       })),
                   ].sort((a, b) => a.sortOrder - b.sortOrder),
+                  ingredients: removableIngredientsOf(product),
                 })),
               ),
             })),

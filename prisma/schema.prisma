@@ -165,6 +165,7 @@ model Business {
   globalOptionGroups GlobalOptionGroup[]
   ingredients        Ingredient[]
   recipeItems        RecipeItem[]
+  recipeTemplates    RecipeTemplate[]
   stockMovements     StockMovement[]
   stockAlerts        StockAlert[]
   inventorySettings  InventorySettings?
@@ -398,6 +399,7 @@ model Product {
   loyaltyPrograms    LoyaltyProgram[]           @relation("LoyaltyProgramRewardProduct")
   loyaltyRewards     LoyaltyReward[]            @relation("LoyaltyRewardProduct")
   recipeItems        RecipeItem[]
+  recipeTemplates    ProductRecipeTemplate[]
 
   @@index([businessId, isAvailable, createdAt])
   @@index([businessId, categoryId])
@@ -1064,24 +1066,58 @@ model RecipeItem {
   ingredientId String
   quantity     Decimal @db.Decimal(14, 3)
 
-  productId       String?
-  productOptionId String?
-  globalOptionId  String?
+  productId        String?
+  productOptionId  String?
+  globalOptionId   String?
+  recipeTemplateId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  ingredient    Ingredient     @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
-  product       Product?       @relation(fields: [productId], references: [id], onDelete: Cascade)
-  productOption ProductOption? @relation(fields: [productOptionId], references: [id], onDelete: Cascade)
-  globalOption  GlobalOption?  @relation(fields: [globalOptionId], references: [id], onDelete: Cascade)
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  ingredient     Ingredient      @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  product        Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productOption  ProductOption?  @relation(fields: [productOptionId], references: [id], onDelete: Cascade)
+  globalOption   GlobalOption?   @relation(fields: [globalOptionId], references: [id], onDelete: Cascade)
+  recipeTemplate RecipeTemplate? @relation(fields: [recipeTemplateId], references: [id], onDelete: Cascade)
 
   @@unique([productId, ingredientId])
   @@unique([productOptionId, ingredientId])
   @@unique([globalOptionId, ingredientId])
+  @@unique([recipeTemplateId, ingredientId])
   @@index([businessId])
   @@index([ingredientId])
+}
+
+// Receta global: ingredientes compartidos (sus renglones son RecipeItem con recipeTemplateId).
+// Los productos quedan ligados: si la receta cambia, cambia en todos ellos. Al vender, la receta
+// del producto es la suya más la de sus recetas globales; si el producto tiene el mismo
+// ingrediente en su receta propia, manda la cantidad del producto.
+model RecipeTemplate {
+  id         String   @id @default(cuid())
+  businessId String
+  name       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business    Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  recipeItems RecipeItem[]
+  products    ProductRecipeTemplate[]
+
+  @@unique([businessId, name])
+  @@index([businessId])
+}
+
+model ProductRecipeTemplate {
+  productId  String
+  templateId String
+  createdAt  DateTime @default(now())
+
+  product  Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  template RecipeTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@id([productId, templateId])
+  @@index([templateId])
 }
 
 // Append-only ledger. Stock is never edited directly: every change is a row here.

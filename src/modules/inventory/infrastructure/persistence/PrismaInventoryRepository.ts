@@ -7,8 +7,11 @@ import type {
   InventorySettingsRecord,
   MovementInput,
   MovementRecord,
+  ProductRecipeTemplateRecord,
   RecipeLineRecord,
   RecipeTarget,
+  RecipeTemplateInput,
+  RecipeTemplateRecord,
   UpdateIngredientInput,
 } from '../../application/ports/InventoryRepository.js';
 import {
@@ -17,6 +20,9 @@ import {
   InventoryBusinessAccessError,
   RecipeIngredientInvalidError,
   RecipeTargetNotFoundError,
+  RecipeTemplateAlreadyExistsError,
+  RecipeTemplateNotFoundError,
+  RecipeTemplateProductInvalidError,
 } from '../../domain/errors.js';
 import { roundQuantity, type StockAlertNotice } from '../../domain/stock.js';
 import {
@@ -224,29 +230,179 @@ export class PrismaInventoryRepository implements InventoryRepository {
     businessId: string,
     target: RecipeTarget,
     lines: { ingredientId: string; quantity: number }[],
+    templateIds?: string[],
   ) {
     return this.prisma.$transaction(async (tx) => {
       await this.assertTarget(tx, businessId, target);
-      const ids = [...new Set(lines.map((line) => line.ingredientId))];
-      if (ids.length !== lines.length) throw new RecipeIngredientInvalidError();
-      const valid = await tx.ingredient.count({
-        where: { id: { in: ids }, businessId, archivedAt: null },
-      });
-      if (valid !== ids.length) throw new RecipeIngredientInvalidError();
-
-      const owner = recipeOwner(target);
-      await tx.recipeItem.deleteMany({ where: owner });
-      if (lines.length > 0)
-        await tx.recipeItem.createMany({
-          data: lines.map((line) => ({
-            businessId,
-            ingredientId: line.ingredientId,
-            quantity: line.quantity,
-            ...owner,
-          })),
+      await this.replaceLines(tx, businessId, recipeOwner(target), lines);
+      if (target.kind === 'product' && templateIds) {
+        const valid = await tx.recipeTemplate.count({
+          where: { id: { in: templateIds }, businessId },
         });
+        if (valid !== templateIds.length) throw new RecipeTemplateNotFoundError();
+        await tx.productRecipeTemplate.deleteMany({ where: { productId: target.id } });
+        if (templateIds.length > 0)
+          await tx.productRecipeTemplate.createMany({
+            data: templateIds.map((templateId) => ({ productId: target.id, templateId })),
+          });
+      }
       return this.readRecipe(tx, target);
     });
+  }
+
+  async listProductTemplates(
+    businessId: string,
+    productId: string,
+  ): Promise<ProductRecipeTemplateRecord[]> {
+    const links = await this.prisma.productRecipeTemplate.findMany({
+      where: { productId, template: { businessId } },
+      include: { template: { include: templateLinesInclude } },
+      orderBy: { template: { name: 'asc' } },
+    });
+    return links.map(({ template }) => ({
+      id: template.id,
+      name: template.name,
+      lines: template.recipeItems.map(toRecipeLine),
+    }));
+  }
+
+  async listRecipeTemplates(businessId: string) {
+    const rows = await this.prisma.recipeTemplate.findMany({
+      where: { businessId },
+      include: templateInclude,
+      orderBy: { name: 'asc' },
+    });
+    return rows.map(toTemplate);
+  }
+
+  async createRecipeTemplate(businessId: string, input: RecipeTemplateInput) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.assertTemplateNameFree(tx, businessId, input.name);
+        const template = await tx.recipeTemplate.create({
+          data: { businessId, name: input.name },
+        });
+        await this.replaceLines(tx, businessId, { recipeTemplateId: template.id }, input.lines);
+        if (input.productIds)
+          await this.replaceTemplateProducts(tx, businessId, template.id, input.productIds);
+        return this.readTemplate(tx, businessId, template.id);
+      });
+    } catch (error) {
+      if (isUniqueError(error)) throw new RecipeTemplateAlreadyExistsError();
+      throw error;
+    }
+  }
+
+  async updateRecipeTemplate(
+    businessId: string,
+    templateId: string,
+    input: Partial<RecipeTemplateInput>,
+  ) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.readTemplate(tx, businessId, templateId);
+        if (input.name !== undefined) {
+          await this.assertTemplateNameFree(tx, businessId, input.name, templateId);
+          await tx.recipeTemplate.update({
+            where: { id: templateId },
+            data: { name: input.name },
+          });
+        }
+        if (input.lines)
+          await this.replaceLines(tx, businessId, { recipeTemplateId: templateId }, input.lines);
+        if (input.productIds)
+          await this.replaceTemplateProducts(tx, businessId, templateId, input.productIds);
+        // Toca updatedAt aunque solo cambien ingredientes o productos.
+        await tx.recipeTemplate.update({
+          where: { id: templateId },
+          data: { updatedAt: new Date() },
+        });
+        return this.readTemplate(tx, businessId, templateId);
+      });
+    } catch (error) {
+      if (isUniqueError(error)) throw new RecipeTemplateAlreadyExistsError();
+      throw error;
+    }
+  }
+
+  async deleteRecipeTemplate(businessId: string, templateId: string) {
+    // Sus renglones y ligas a productos se borran en cascada.
+    const { count } = await this.prisma.recipeTemplate.deleteMany({
+      where: { id: templateId, businessId },
+    });
+    if (count === 0) throw new RecipeTemplateNotFoundError();
+  }
+
+  /** Reemplaza los renglones de una receta (producto, opción o receta global). */
+  private async replaceLines(
+    tx: Tx,
+    businessId: string,
+    owner: ReturnType<typeof recipeOwner> | { recipeTemplateId: string },
+    lines: { ingredientId: string; quantity: number }[],
+  ) {
+    const ids = [...new Set(lines.map((line) => line.ingredientId))];
+    if (ids.length !== lines.length) throw new RecipeIngredientInvalidError();
+    const valid = await tx.ingredient.count({
+      where: { id: { in: ids }, businessId, archivedAt: null },
+    });
+    if (valid !== ids.length) throw new RecipeIngredientInvalidError();
+
+    await tx.recipeItem.deleteMany({ where: owner });
+    if (lines.length > 0)
+      await tx.recipeItem.createMany({
+        data: lines.map((line) => ({
+          businessId,
+          ingredientId: line.ingredientId,
+          quantity: line.quantity,
+          ...owner,
+        })),
+      });
+  }
+
+  private async replaceTemplateProducts(
+    tx: Tx,
+    businessId: string,
+    templateId: string,
+    productIds: string[],
+  ) {
+    const valid = await tx.product.count({ where: { id: { in: productIds }, businessId } });
+    if (valid !== productIds.length) throw new RecipeTemplateProductInvalidError();
+    await tx.productRecipeTemplate.deleteMany({ where: { templateId } });
+    if (productIds.length > 0)
+      await tx.productRecipeTemplate.createMany({
+        data: productIds.map((productId) => ({ productId, templateId })),
+      });
+  }
+
+  /** Nombres únicos sin importar mayúsculas ni espacios de más ("Base gordita" = "base  Gordita"). */
+  private async assertTemplateNameFree(
+    tx: Tx,
+    businessId: string,
+    name: string,
+    exceptId?: string,
+  ) {
+    const taken = await tx.recipeTemplate.findFirst({
+      where: {
+        businessId,
+        name: { equals: name.trim(), mode: 'insensitive' },
+        ...(exceptId ? { id: { not: exceptId } } : {}),
+      },
+      select: { id: true },
+    });
+    if (taken) throw new RecipeTemplateAlreadyExistsError();
+  }
+
+  private async readTemplate(
+    db: PrismaClient | Tx,
+    businessId: string,
+    templateId: string,
+  ): Promise<RecipeTemplateRecord> {
+    const row = await db.recipeTemplate.findFirst({
+      where: { id: templateId, businessId },
+      include: templateInclude,
+    });
+    if (!row) throw new RecipeTemplateNotFoundError();
+    return toTemplate(row);
   }
 
   async getSettings(businessId: string): Promise<InventorySettingsRecord> {
@@ -322,6 +478,46 @@ export class PrismaInventoryRepository implements InventoryRepository {
       quantity: row.quantity.toNumber(),
     }));
   }
+}
+
+const templateLinesInclude = {
+  recipeItems: {
+    include: { ingredient: { select: { name: true, unit: true } } },
+    orderBy: { ingredient: { name: 'asc' } },
+  },
+} satisfies Prisma.RecipeTemplateInclude;
+
+const templateInclude = {
+  ...templateLinesInclude,
+  products: { select: { productId: true } },
+} satisfies Prisma.RecipeTemplateInclude;
+
+type RecipeLineRow = {
+  ingredientId: string;
+  quantity: Prisma.Decimal;
+  ingredient: { name: string; unit: RecipeLineRecord['unit'] };
+};
+
+function toRecipeLine(row: RecipeLineRow): RecipeLineRecord {
+  return {
+    ingredientId: row.ingredientId,
+    ingredientName: row.ingredient.name,
+    unit: row.ingredient.unit,
+    quantity: row.quantity.toNumber(),
+  };
+}
+
+function toTemplate(
+  row: Prisma.RecipeTemplateGetPayload<{ include: typeof templateInclude }>,
+): RecipeTemplateRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    lines: row.recipeItems.map(toRecipeLine),
+    productIds: row.products.map((link) => link.productId),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
 }
 
 function recipeOwner(target: RecipeTarget) {

@@ -1,6 +1,29 @@
 export type ProductRecipeIngredient = { ingredientId: string; name: string };
 export type RemovedIngredient = { ingredientId: string; name: string };
 
+type RecipeIngredientRow = { ingredientId: string; ingredient: { name: string } };
+
+/**
+ * Lo que se puede quitar de un producto ("Sin cebolla"): su receta propia y la de sus recetas
+ * globales, sin la de sus extras. Un ingrediente repetido aparece una vez. Es la misma lista que
+ * ve el cliente en el menú público y la que valida el pedido.
+ */
+export function removableIngredientsOf(product: {
+  recipeItems?: RecipeIngredientRow[];
+  recipeTemplates?: { template: { recipeItems: RecipeIngredientRow[] } }[];
+}): ProductRecipeIngredient[] {
+  const rows = [
+    ...(product.recipeItems ?? []),
+    ...(product.recipeTemplates ?? []).flatMap((link) => link.template.recipeItems),
+  ];
+  const seen = new Set<string>();
+  return rows.flatMap((line) => {
+    if (seen.has(line.ingredientId)) return [];
+    seen.add(line.ingredientId);
+    return [{ ingredientId: line.ingredientId, name: line.ingredient.name }];
+  });
+}
+
 /**
  * "Sin cebolla": ingredientes de la receta del producto que el cliente pidió quitar en un
  * renglón. Solo se aceptan ingredientes de la receta del propio producto (no de sus extras).

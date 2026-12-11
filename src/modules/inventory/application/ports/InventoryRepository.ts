@@ -64,6 +64,29 @@ export type RecipeLineRecord = {
   quantity: number;
 };
 
+/** Receta global: ingredientes compartidos y los productos ligados a ella. */
+export type RecipeTemplateRecord = {
+  id: string;
+  name: string;
+  lines: RecipeLineRecord[];
+  productIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** Receta global vista desde un producto ligado. */
+export type ProductRecipeTemplateRecord = {
+  id: string;
+  name: string;
+  lines: RecipeLineRecord[];
+};
+
+export type RecipeTemplateInput = {
+  name: string;
+  lines: { ingredientId: string; quantity: number }[];
+  productIds?: string[];
+};
+
 export type AlertRecord = {
   id: string;
   ingredientId: string;
@@ -110,7 +133,24 @@ export interface InventoryRepository {
     businessId: string,
     target: RecipeTarget,
     lines: { ingredientId: string; quantity: number }[],
+    /** Solo productos: las recetas globales ligadas. Omitido conserva las que tenía. */
+    templateIds?: string[],
   ): Promise<RecipeLineRecord[]>;
+  listProductTemplates(
+    businessId: string,
+    productId: string,
+  ): Promise<ProductRecipeTemplateRecord[]>;
+  listRecipeTemplates(businessId: string): Promise<RecipeTemplateRecord[]>;
+  createRecipeTemplate(
+    businessId: string,
+    input: RecipeTemplateInput,
+  ): Promise<RecipeTemplateRecord>;
+  updateRecipeTemplate(
+    businessId: string,
+    templateId: string,
+    input: Partial<RecipeTemplateInput>,
+  ): Promise<RecipeTemplateRecord>;
+  deleteRecipeTemplate(businessId: string, templateId: string): Promise<void>;
   getSettings(businessId: string): Promise<InventorySettingsRecord>;
   updateSettings(
     businessId: string,
