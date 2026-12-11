@@ -23,7 +23,11 @@ import { errorHandler } from './shared/errors/error-handler.js';
 import { customerRouter } from './modules/Customer/presentation/http/customer.routes.js';
 import { customerDiscountRouter } from './modules/CustomerDiscount/presentation/http/customer-discount.routes.js';
 import { discountRouter } from './modules/Discount/presentation/http/discount.routes.js';
-import { orderRouter, publicOrderRouter } from './modules/orders/presentation/http/order.routes.js';
+import {
+  orderRouter,
+  publicOrderRouter,
+  publicOrderTrackingRouter,
+} from './modules/orders/presentation/http/order.routes.js';
 import { paymentCardRouter } from './modules/Business/presentation/http/payment-card.routes.js';
 import { inventoryRouter } from './modules/inventory/presentation/http/inventory.routes.js';
 import { orderEventsRouter } from './modules/orders/presentation/http/order-events.routes.js';
@@ -124,6 +128,7 @@ export function createApp() {
   app.use('/api/v1/public', publicDeliveryRouter);
   app.use('/api/v1/public', publicDeliveryDispatchRouter);
   app.use('/api/v1/public', publicLoyaltyRouter);
+  app.use('/api/v1/public', publicOrderTrackingRouter);
   app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);

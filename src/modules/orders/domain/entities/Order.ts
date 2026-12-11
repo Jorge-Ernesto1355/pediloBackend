@@ -107,6 +107,11 @@ export interface OrderProps {
   rejectedAt?: Date | null;
   /** Motivo opcional que dio el mesero al rechazar (lo ve el comensal). */
   rejectedReason?: string | null;
+  /**
+   * Solo en la respuesta de creación de un pedido del menú público (link): la llave con la que
+   * el cliente sigue su solicitud. El personal nunca la recibe.
+   */
+  trackingToken?: string | null;
   cancelledAt?: Date | null;
   /** Motivo opcional que dio el personal al cancelar (p. ej. al quitarlo de la cuenta). */
   cancelledReason?: string | null;

@@ -175,6 +175,8 @@ export const orderListSchema = z
       .enum(['true', 'false'])
       .transform((value) => value === 'true')
       .optional(),
+    // Bandeja de solicitudes de clientes (cocina): por aceptar o ya respondidas.
+    requests: z.enum(['pending', 'approved', 'rejected']).optional(),
     search: z
       .string()
       .trim()
@@ -186,6 +188,8 @@ export const orderListSchema = z
     summary: z.coerce.boolean().default(false),
   })
   .strict();
+
+export const trackingTokenSchema = z.object({ token: z.string().trim().min(1).max(64) }).strict();
 
 export const rejectOrderSchema = z
   .object({

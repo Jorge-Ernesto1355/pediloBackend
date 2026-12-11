@@ -46,7 +46,15 @@ import { calculateCustomerDiscountAmount } from '@/modules/CustomerDiscount/doma
 import { CustomerDiscountApplicationFailedError } from '@/modules/CustomerDiscount/domain/CustomerDiscountErrors.js';
 import { CustomerDisabledError } from '@/modules/Customer/domain/errors/CustomerErrors.js';
 import { resolveComboSelections } from '../../domain/comboSelection.js';
+import { trackingStateOf, type OrderTrackingRecord } from '../../domain/orderTracking.js';
+import { canRateOrder } from '@/modules/feedback/domain/orderFeedback.js';
+import { generateToken, hashToken } from '@/modules/delivery/domain/deliveryTokens.js';
 import {
+  publicTrackingTokenFor,
+  storedPublicIdempotencyKey,
+} from '@/modules/orders/domain/publicOrderKeys.js';
+import {
+  removableIngredientsOf,
   resolveRemovedIngredients,
   type RemovedIngredient,
 } from '../../domain/removedIngredients.js';
@@ -167,8 +175,19 @@ export class PrismaOrderRepository implements OrderRepository {
     return user.businessId;
   }
 
-  async create(businessId: string, input: CreateOrderDTO): Promise<Order> {
-    return this.createWithSource(businessId, input, 'PUBLIC');
+  async create(businessId: string, input: CreateOrderDTO, idempotencyKey?: string): Promise<Order> {
+    if (!idempotencyKey) return this.createWithSource(businessId, input, 'PUBLIC');
+    // Menú público con llave: se guarda su hash y el token de seguimiento sale de la llave, así
+    // un reintento que encuentra el pedido ya guardado recibe el mismo token (publicOrderKeys).
+    return this.createWithSource(
+      businessId,
+      input,
+      'PUBLIC',
+      storedPublicIdempotencyKey(idempotencyKey),
+      undefined,
+      undefined,
+      publicTrackingTokenFor(idempotencyKey),
+    );
   }
 
   async createForRestaurant(
@@ -227,6 +246,8 @@ export class PrismaOrderRepository implements OrderRepository {
     idempotencyKey?: string,
     actorUserId?: string,
     table?: TableOrderTarget,
+    /** Menú público con llave: token de seguimiento derivado de ella (ver `create`). */
+    creatorTrackingToken?: string,
     dbRetry = 0,
   ): Promise<Order> {
     if (idempotencyKey) {
@@ -234,9 +255,14 @@ export class PrismaOrderRepository implements OrderRepository {
         where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
         include: orderInclude,
       });
-      if (existing) return await toDomain(existing);
+      if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
     }
-    let created: { id: string; createdAt: Date; loyaltyCardToken: string | null };
+    let created: {
+      id: string;
+      createdAt: Date;
+      loyaltyCardToken: string | null;
+      trackingToken: string | null;
+    };
     try {
       created = await this.prisma.$transaction(
         async (tx) => {
@@ -263,9 +289,13 @@ export class PrismaOrderRepository implements OrderRepository {
                 now: new Date(),
               })
             : null;
-          // Por QR (comensal) espera al mesero; el mesero lo crea ya aceptado.
+          // Lo que pide un cliente (menú público o QR de mesa) espera a que el restaurante lo
+          // acepte antes de entrar a cocina; lo que captura el personal entra ya aceptado.
           const initialStatus: PrismaOrderStatus =
-            tableOrder && source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
+            source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
+          // Menú público (link): el cliente sigue su solicitud con esta llave.
+          const trackingToken =
+            source === 'PUBLIC' && !tableOrder ? (creatorTrackingToken ?? generateToken()) : null;
           // Desechables: solo para llevar / a domicilio y si el negocio los cobra.
           const chargesPackaging = packagingApplies({
             enabled: business.settings?.packagingEnabled ?? false,
@@ -666,6 +696,8 @@ export class PrismaOrderRepository implements OrderRepository {
               customerName: input.customer.name,
               customerPhone: input.customer.phone,
               idempotencyKey,
+              // Se guarda solo la huella: la llave la tiene únicamente el cliente.
+              trackingToken: trackingToken ? hashToken(trackingToken) : null,
               notes: input.notes,
               ...(deliveryQuote && input.delivery
                 ? {
@@ -725,7 +757,7 @@ export class PrismaOrderRepository implements OrderRepository {
               loyaltyCardToken = row.publicToken;
             }
           }
-          return { id: order.id, createdAt: order.createdAt, loyaltyCardToken };
+          return { id: order.id, createdAt: order.createdAt, loyaltyCardToken, trackingToken };
         },
         { timeout: 15_000 },
       );
@@ -742,7 +774,7 @@ export class PrismaOrderRepository implements OrderRepository {
           where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
           include: orderInclude,
         });
-        if (existing) return await toDomain(existing);
+        if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
       }
       // Falla pasajera de la base de datos (choque, conexión caída): se repite el pedido
       // completo. Solo con llave: si el primer intento sí se guardó, la llave lo devuelve
@@ -756,6 +788,7 @@ export class PrismaOrderRepository implements OrderRepository {
           idempotencyKey,
           actorUserId,
           table,
+          creatorTrackingToken,
           dbRetry + 1,
         );
       }
@@ -780,9 +813,55 @@ export class PrismaOrderRepository implements OrderRepository {
       include: orderInclude,
     });
     if (!order) throw new Error('Created order could not be loaded');
-    const domain = await toDomain(order);
-    const mapped = created.loyaltyCardToken
-      ? Order.create({ ...domain.toJSON(), loyaltyCardToken: created.loyaltyCardToken })
+    return this.withCreatorDetails(await toDomain(order), businessId, {
+      loyaltyCardToken: created.loyaltyCardToken,
+      trackingToken: created.trackingToken,
+    });
+  }
+
+  /**
+   * Un reintento con la misma llave encontró el pedido ya guardado. Del restaurante o de una
+   * mesa se devuelve tal cual; del menú público, con lo que recibió quien lo envió la primera
+   * vez: el token de seguimiento (derivado de la llave), la llave de su tarjeta de lealtad si
+   * nació con este pedido y los datos de transferencia.
+   */
+  private async replayCreated(
+    existing: Prisma.OrderGetPayload<{ include: typeof orderInclude }>,
+    businessId: string,
+    creatorTrackingToken?: string,
+  ): Promise<Order> {
+    const domain = await toDomain(existing);
+    if (!creatorTrackingToken) return domain;
+    let loyaltyCardToken: string | null = null;
+    if (existing.customerId) {
+      const card = await this.prisma.loyaltyCard.findUnique({
+        where: { businessId_customerId: { businessId, customerId: existing.customerId } },
+        select: { publicToken: true, createdAt: true },
+      });
+      // Solo si la tarjeta se creó junto con el pedido (cliente nuevo), como en la 1ª respuesta.
+      const bornWithOrder =
+        card && Math.abs(card.createdAt.getTime() - existing.createdAt.getTime()) <= 60_000;
+      if (card && bornWithOrder) loyaltyCardToken = card.publicToken;
+    }
+    return this.withCreatorDetails(domain, businessId, {
+      loyaltyCardToken,
+      trackingToken: creatorTrackingToken,
+    });
+  }
+
+  /** Llaves que solo recibe quien envió el pedido, en esta respuesta y nunca después. */
+  private async withCreatorDetails(
+    domain: Order,
+    businessId: string,
+    created: { loyaltyCardToken: string | null; trackingToken: string | null },
+  ): Promise<Order> {
+    const mapped =
+      created.loyaltyCardToken || created.trackingToken
+        ? Order.create({
+            ...domain.toJSON(),
+            ...(created.loyaltyCardToken ? { loyaltyCardToken: created.loyaltyCardToken } : {}),
+            ...(created.trackingToken ? { trackingToken: created.trackingToken } : {}),
+          })
       : domain;
     if (mapped.toJSON().paymentMethod === 'TRANSFER') {
       const card = await this.prisma.restaurantPaymentCard.findUnique({
@@ -906,7 +985,9 @@ export class PrismaOrderRepository implements OrderRepository {
       businessId: input.businessId,
       business: { users: { some: { id: ownerUserId } } },
       ...(periodRange ? { createdAt: { gte: periodRange.start, lt: periodRange.end } } : {}),
-      ...(input.kitchen
+      ...(input.requests
+        ? requestsFilter[input.requests]
+        : input.kitchen
         ? { AND: [{ OR: kitchenActiveFilter }] }
         : input.status
           ? { status: input.status }
@@ -934,6 +1015,7 @@ export class PrismaOrderRepository implements OrderRepository {
     } satisfies Prisma.OrderWhereInput;
     if (
       !input.kitchen &&
+      !input.requests &&
       input.groupTables &&
       !input.tableSessionId &&
       isGroupableStatus(input.status)
@@ -944,7 +1026,9 @@ export class PrismaOrderRepository implements OrderRepository {
         where,
         // Cocina trabaja en orden de llegada: si hay más pedidos que el límite, primero los
         // más antiguos (nunca se pierden de vista los que llevan más tiempo esperando).
-        orderBy: { createdAt: input.kitchen ? 'asc' : 'desc' },
+        orderBy: input.requests
+          ? requestsOrder[input.requests]
+          : { createdAt: input.kitchen ? 'asc' : 'desc' },
         skip: (input.page - 1) * input.limit,
         take: input.limit,
         include: orderInclude,
@@ -1873,6 +1957,7 @@ export class PrismaOrderRepository implements OrderRepository {
           data: { status: 'REJECTED', rejectedAt: now, rejectedReason: reason, updatedAt: now },
         });
         if (changed.count !== 1) continue;
+        await releaseRequestBenefitsInTx(tx, { businessId, orderId: order.id, userId: null, now });
         await tx.orderStatusHistory.create({
           data: { orderId: order.id, status: 'REJECTED', createdAt: now },
         });
@@ -1946,9 +2031,58 @@ export class PrismaOrderRepository implements OrderRepository {
     return this.decideTableOrder(ownerUserId, orderId, { kind: 'reject', reason });
   }
 
+  async findTracking(token: string, now = new Date()): Promise<OrderTrackingRecord | null> {
+    const row = await this.prisma.order.findUnique({
+      where: { trackingToken: hashToken(token) },
+      select: {
+        orderNumber: true,
+        status: true,
+        fulfillmentType: true,
+        createdAt: true,
+        approvedAt: true,
+        rejectedAt: true,
+        rejectedReason: true,
+        cancelledAt: true,
+        cancelledReason: true,
+        feedback: { select: { rating: true } },
+        business: { select: { name: true, googleReviewLink: { select: { qrCode: true } } } },
+      },
+    });
+    if (!row) return null;
+    const status = row.status as OrderStatus;
+    const state = trackingStateOf(status);
+    return {
+      orderNumber: row.orderNumber,
+      state,
+      status,
+      fulfillmentType: row.fulfillmentType,
+      businessName: row.business.name,
+      createdAt: row.createdAt,
+      decidedAt: row.approvedAt ?? row.rejectedAt ?? null,
+      reason:
+        state === 'REJECTED'
+          ? row.rejectedReason
+          : state === 'CANCELLED'
+            ? row.cancelledReason
+            : null,
+      feedback: row.feedback ? { rating: row.feedback.rating } : null,
+      canRate: canRateOrder(
+        {
+          status: row.status,
+          fulfillmentType: row.fulfillmentType,
+          createdAt: row.createdAt,
+          hasFeedback: row.feedback !== null,
+        },
+        now,
+      ),
+      googleReviewQrCode: row.business.googleReviewLink?.qrCode ?? null,
+    };
+  }
+
   /**
-   * Aceptar o rechazar un pedido por QR de mesa. Cambio condicionado a PENDING_APPROVAL: si
-   * dos personas responden a la vez, solo una gana y la otra recibe 409.
+   * Aceptar o rechazar una solicitud de cliente (menú público o QR de mesa). Cambio
+   * condicionado a PENDING_APPROVAL: si dos personas responden a la vez, solo una gana y la
+   * otra recibe 409 (también si la misma persona pulsa dos veces).
    */
   private async decideTableOrder(
     ownerUserId: string,
@@ -1989,6 +2123,14 @@ export class PrismaOrderRepository implements OrderRepository {
               },
       });
       if (changed.count !== 1) throw new OrderInvalidStatusTransitionError(existing.status, to);
+      // Rechazado: el cliente recupera su premio de lealtad y su descuento.
+      if (decision.kind === 'reject')
+        await releaseRequestBenefitsInTx(tx, {
+          businessId: existing.businessId,
+          orderId,
+          userId: ownerUserId,
+          now: updatedAt,
+        });
       // Aceptar un pedido del QR implica que el personal vio la mesa: quita "verificar".
       if (decision.kind === 'approve' && existing.tableSessionId)
         await tx.tableSession.updateMany({
@@ -2011,6 +2153,21 @@ export class PrismaOrderRepository implements OrderRepository {
     if (update) publishStatusUpdate(update);
     return update;
   }
+}
+
+/**
+ * Solicitud rechazada (por el personal o al cerrar): el cliente no pierde lo que usó en ella.
+ * Su premio de lealtad vuelve a estar disponible y su descuento personal vuelve a su cartera.
+ */
+async function releaseRequestBenefitsInTx(
+  tx: Prisma.TransactionClient,
+  input: { businessId: string; orderId: string; userId: string | null; now: Date },
+) {
+  await onOrderCancelledInTx(tx, input);
+  await tx.customerDiscount.updateMany({
+    where: { businessId: input.businessId, usedOrderId: input.orderId, status: 'USED' },
+    data: { status: 'AVAILABLE', usedAt: null, usedOrderId: null },
+  });
 }
 
 /** Aviso en vivo a la comanda. Igual que updateStatus: nunca cambia el resultado ya guardado. */
@@ -2093,6 +2250,21 @@ const GROUPABLE_STATUSES: readonly OrderStatus[] = [
   'PREPARING',
   'READY',
 ];
+/**
+ * Bandeja de solicitudes de clientes. Por aceptar: de la más antigua a la más reciente (nadie
+ * se queda esperando al fondo). Respondidas: la decisión más reciente primero. Aceptadas son
+ * las que pidió un cliente y el restaurante aceptó (lo capturado por el personal no cuenta).
+ */
+const requestsFilter = {
+  pending: { status: 'PENDING_APPROVAL' },
+  approved: { source: 'PUBLIC', approvedAt: { not: null } },
+  rejected: { status: 'REJECTED' },
+} satisfies Record<NonNullable<ListOrdersDTO['requests']>, Prisma.OrderWhereInput>;
+const requestsOrder = {
+  pending: [{ createdAt: 'asc' }, { id: 'asc' }],
+  approved: [{ approvedAt: 'desc' }, { id: 'desc' }],
+  rejected: [{ rejectedAt: 'desc' }, { id: 'desc' }],
+} satisfies Record<NonNullable<ListOrdersDTO['requests']>, Prisma.OrderOrderByWithRelationInput[]>;
 /** Tablero de cocina: lo que aún requiere trabajo o entrega (READY sin entregar). */
 const kitchenActiveFilter: Prisma.OrderWhereInput[] = [
   { status: { in: ['PENDING', 'PREPARING'] } },

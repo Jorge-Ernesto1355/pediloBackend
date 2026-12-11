@@ -68,6 +68,12 @@ export interface ListOrdersDTO {
    * más antiguo al más reciente. Ignora `status` y `groupTables`.
    */
   kitchen?: boolean;
+  /**
+   * Solicitudes de clientes (menú público y QR de mesa). pending: por aceptar, de la más
+   * antigua a la más reciente · approved / rejected: ya respondidas, la decisión más reciente
+   * primero. Ignora `status`, `groupTables` y `kitchen`.
+   */
+  requests?: 'pending' | 'approved' | 'rejected';
 }
 
 export interface UpdateOrderDTO {

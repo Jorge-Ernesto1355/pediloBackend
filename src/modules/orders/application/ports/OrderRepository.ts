@@ -1,4 +1,5 @@
 import { Order, OrderStatus } from '../../domain/entities/Order.js';
+import type { OrderTrackingRecord } from '../../domain/orderTracking.js';
 import { CreateOrderDTO, ListOrdersDTO, UpdateOrderDTO } from '../dto/OrderDTO.js';
 
 export type OrderStatusUpdate = {
@@ -61,7 +62,8 @@ export interface OrderStatusChangeOptions {
 }
 
 export interface OrderRepository {
-  create(businessId: string, input: CreateOrderDTO): Promise<Order>;
+  /** Menú público. Con `idempotencyKey` un reintento devuelve el mismo pedido, sin duplicarlo. */
+  create(businessId: string, input: CreateOrderDTO, idempotencyKey?: string): Promise<Order>;
   getEventsRestaurantId(ownerUserId: string): Promise<string | null>;
   createForRestaurant(
     ownerUserId: string,
@@ -114,14 +116,22 @@ export interface OrderRepository {
   ): Promise<OrderStatusUpdate[]>;
   /** El comensal cancela su propio pedido mientras sigue en PENDING_APPROVAL. */
   cancelByDiner(dinerSessionId: string, orderId: string): Promise<OrderStatusUpdate>;
-  /** PENDING_APPROVAL → PENDING (entra a la comanda). Registra quién y cuándo. */
+  /**
+   * PENDING_APPROVAL → PENDING (entra a cocina, al final de Entrando). Registra quién y cuándo.
+   * Solicitudes del menú público y del QR de mesa por igual.
+   */
   approve(ownerUserId: string, orderId: string): Promise<OrderStatusUpdate | null>;
   /**
    * Tablero de cocina, "Entregar pedido": marca un pedido READY (no a domicilio) como
    * entregado. El estado no cambia. Idempotente: entregarlo otra vez devuelve el mismo pedido.
    */
   handOver(ownerUserId: string, orderId: string): Promise<Order | null>;
-  /** PENDING_APPROVAL → REJECTED con motivo opcional. Registra quién y cuándo. */
+  /** Seguimiento del cliente del menú público por su llave (null si no existe). */
+  findTracking(token: string, now?: Date): Promise<OrderTrackingRecord | null>;
+  /**
+   * PENDING_APPROVAL → REJECTED con motivo opcional. Registra quién y cuándo, y le devuelve al
+   * cliente el premio de lealtad y el descuento que había usado en el pedido.
+   */
   reject(
     ownerUserId: string,
     orderId: string,

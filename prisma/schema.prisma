@@ -637,6 +637,9 @@ model Order {
   rejectedAt         DateTime?
   rejectedByUserId   String?
   rejectedReason     String?   @db.VarChar(200)
+  // Pedido del menú público (link): huella (SHA-256) de la llave con la que el cliente sigue su
+  // solicitud (en revisión, aceptada o rechazada) sin cuenta. La llave solo la tiene él.
+  trackingToken      String?   @unique @db.VarChar(64)
   // Cancelación hecha por el personal (p. ej. el mesero quita un pedido de la cuenta de una
   // mesa): quién, cuándo y motivo opcional. Los pedidos cancelados no suman a la cuenta.
   cancelledAt        DateTime?

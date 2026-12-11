@@ -22,6 +22,7 @@ import {
   rejectOrderSchema,
   updateOrderSchema,
 } from './order.schemas.js';
+import { PUBLIC_IDEMPOTENCY_KEY_PATTERN } from '../../domain/publicOrderKeys.js';
 
 export class OrderController {
   constructor(
@@ -66,6 +67,12 @@ export class OrderController {
     const body = createOrderSchema.safeParse(req.body);
     if (!params.success) return bad(res, params.error);
     if (!body.success) return bad(res, body.error);
+    // Llave del navegador del cliente: reintentar el envío nunca duplica el pedido.
+    const rawIdempotencyKey = req.get('Idempotency-Key');
+    const idempotencyKey =
+      rawIdempotencyKey && PUBLIC_IDEMPOTENCY_KEY_PATTERN.test(rawIdempotencyKey)
+        ? rawIdempotencyKey
+        : undefined;
     return this.createOrder
       .execute(params.data.businessId, {
         ...body.data,
@@ -76,7 +83,7 @@ export class OrderController {
             : body.data.payment_method === 'cash'
               ? 'CASH'
               : undefined),
-      })
+      }, idempotencyKey)
       .then((order) => res.status(201).json({ order: order.toJSON() }))
       .catch((error) => handle(res, error));
   };
