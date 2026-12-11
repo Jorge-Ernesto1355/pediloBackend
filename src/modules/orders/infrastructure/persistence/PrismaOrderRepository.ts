@@ -730,7 +730,16 @@ export class PrismaOrderRepository implements OrderRepository {
                       : {}),
                   }
                 : {}),
-              statusHistory: { create: { status: initialStatus } },
+              // Tomado sin internet en el panel: queda con la hora en que se tomó.
+              ...(source === 'RESTAURANT' && input.placedAt ? { createdAt: input.placedAt } : {}),
+              statusHistory: {
+                create: {
+                  status: initialStatus,
+                  ...(source === 'RESTAURANT' && input.placedAt
+                    ? { createdAt: input.placedAt }
+                    : {}),
+                },
+              },
             },
           });
           if (appliedDiscountId) {
@@ -888,7 +897,11 @@ export class PrismaOrderRepository implements OrderRepository {
     return mapped;
   }
 
-  async handOver(ownerUserId: string, orderId: string): Promise<Order | null> {
+  async handOver(
+    ownerUserId: string,
+    orderId: string,
+    handedOverAt?: Date,
+  ): Promise<Order | null> {
     const scope = { id: orderId, business: { users: { some: { id: ownerUserId } } } };
     const existing = await this.prisma.order.findFirst({
       where: scope,
@@ -899,7 +912,7 @@ export class PrismaOrderRepository implements OrderRepository {
       // A domicilio sale del tablero con el flujo del repartidor (En camino / Entregado).
       if (existing.status !== 'READY' || existing.fulfillmentType === 'DELIVERY')
         throw new OrderNotHandOverableError(existing.status);
-      const now = new Date();
+      const now = handedOverAt ?? new Date();
       const changed = await this.prisma.order.updateMany({
         where: { ...scope, status: 'READY', handedOverAt: null },
         data: { handedOverAt: now, handedOverByUserId: ownerUserId },
@@ -1644,9 +1657,14 @@ export class PrismaOrderRepository implements OrderRepository {
     // Entrando → Preparando, el movimiento más frecuente de cocina: una sola sentencia
     // atómica. Si no aplica (otro negocio, ya se movió, se canceló…), sigue la ruta completa,
     // que da el error exacto.
+    // Un cambio hecho sin internet lleva su propia hora: va por la ruta completa.
     const fastUpdate =
-      status === 'PREPARING' ? await this.startPreparing(ownerUserId, orderId, timings) : null;
-    const update = fastUpdate ?? await this.prisma.$transaction(async (tx) => {
+      status === 'PREPARING' && !options.changedAt
+        ? await this.startPreparing(ownerUserId, orderId, timings)
+        : null;
+    const update =
+      fastUpdate ??
+      (await this.prisma.$transaction(async (tx) => {
       const lookupStartedAt = performance.now();
       const existing = await tx.order.findFirst({
         where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
@@ -1694,7 +1712,10 @@ export class PrismaOrderRepository implements OrderRepository {
 
       const databaseStatus = status as PrismaOrderStatus;
       const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
-      const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
+      // Sin internet: la hora en que se hizo el cambio, pero siempre después del anterior.
+      const updatedAt = new Date(
+        Math.max(options.changedAt?.getTime() ?? Date.now(), previousStatusAt + 1),
+      );
       const updateStartedAt = performance.now();
       const changed = await tx.order.updateMany({
         where: {
@@ -1802,7 +1823,7 @@ export class PrismaOrderRepository implements OrderRepository {
         statusRevision: existing._count.statusHistory + 1,
         loyalty,
       };
-    });
+      }));
     timings.transactionMs = performance.now() - transactionStartedAt;
     publishStockAlerts(stockNotices);
 

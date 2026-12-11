@@ -5,8 +5,8 @@ import type { OrderRepository } from '../ports/OrderRepository.js';
 export class HandOverOrder {
   constructor(private readonly repository: OrderRepository) {}
 
-  async execute(ownerUserId: string, orderId: string) {
-    const order = await this.repository.handOver(ownerUserId, orderId);
+  async execute(ownerUserId: string, orderId: string, handedOverAt?: Date) {
+    const order = await this.repository.handOver(ownerUserId, orderId, handedOverAt);
     if (!order) throw new OrderNotFoundError();
     return order;
   }

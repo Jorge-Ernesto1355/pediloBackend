@@ -59,6 +59,11 @@ export type OrderListEntry =
 export interface OrderStatusChangeOptions {
   /** Solo al cancelar: motivo opcional (máx. 200), lo ve el comensal de una mesa. */
   cancelReason?: string | null;
+  /**
+   * Cambio hecho sin internet en la cocina: cuándo se hizo (ver placedAtFromAge). El historial
+   * queda con esta hora, nunca antes del cambio anterior.
+   */
+  changedAt?: Date;
 }
 
 export interface OrderRepository {
@@ -125,7 +130,8 @@ export interface OrderRepository {
    * Tablero de cocina, "Entregar pedido": marca un pedido READY (no a domicilio) como
    * entregado. El estado no cambia. Idempotente: entregarlo otra vez devuelve el mismo pedido.
    */
-  handOver(ownerUserId: string, orderId: string): Promise<Order | null>;
+  /** `handedOverAt`: entregado sin internet, con la hora en que se entregó. */
+  handOver(ownerUserId: string, orderId: string, handedOverAt?: Date): Promise<Order | null>;
   /** Seguimiento del cliente del menú público por su llave (null si no existe). */
   findTracking(token: string, now?: Date): Promise<OrderTrackingRecord | null>;
   /**

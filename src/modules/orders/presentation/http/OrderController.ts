@@ -23,6 +23,7 @@ import {
   updateOrderSchema,
 } from './order.schemas.js';
 import { PUBLIC_IDEMPOTENCY_KEY_PATTERN } from '../../domain/publicOrderKeys.js';
+import { placedAtFromAge } from '../../domain/placedAt.js';
 
 export class OrderController {
   constructor(
@@ -40,7 +41,11 @@ export class OrderController {
     const params = orderIdSchema.safeParse(req.params);
     if (!params.success) return bad(res, params.error);
     return this.handOverOrder
-      .execute(req.user!.id, params.data.orderId)
+      .execute(
+        req.user!.id,
+        params.data.orderId,
+        placedAtFromAge(req.get('X-Change-Age-Ms'), new Date()),
+      )
       .then((order) => res.json({ order: order.toJSON() }))
       .catch((error) => handle(res, error));
   };
@@ -112,6 +117,7 @@ export class OrderController {
           loyaltyRewardId: body.data.loyaltyRewardId,
           tableId: body.data.tableId,
           packagingWaived: body.data.packagingWaived,
+          placedAt: placedAtFromAge(req.get('X-Order-Age-Ms'), new Date()),
         },
         idempotencyKey,
       )
@@ -179,6 +185,8 @@ export class OrderController {
     return this.updateOrderStatus
       .execute(req.user!.id, params.data.orderId, body.data.status, timings, {
         cancelReason: body.data.reason ?? null,
+        // Movido sin internet en la cocina: el historial queda con la hora del movimiento.
+        changedAt: placedAtFromAge(req.get('X-Change-Age-Ms'), new Date()),
       })
       .then((order) => {
         sendTimings();

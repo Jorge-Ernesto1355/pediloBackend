@@ -198,3 +198,167 @@ describe('fast path: Entrando → Preparando', () => {
     expect($transaction).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('kitchen step back: Listo → Preparando', () => {
+  function stepBackPrisma(existing: Record<string, unknown>) {
+    const tx = {
+      order: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'order-1',
+          businessId: 'business-1',
+          orderNumber: 12,
+          status: 'READY',
+          fulfillmentType: 'DINE_IN',
+          customerId: null,
+          total: new Prisma.Decimal(60),
+          tableId: null,
+          tableSessionId: null,
+          handedOverAt: null,
+          delivery: null,
+          _count: { statusHistory: 3 },
+          statusHistory: [{ createdAt: new Date('2026-11-29T18:10:00.000Z') }],
+          ...existing,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      orderStatusHistory: { create: vi.fn().mockResolvedValue({}) },
+      stockMovement: { findMany: vi.fn().mockResolvedValue([]) },
+      loyaltyStamp: { findFirst: vi.fn().mockResolvedValue(null) },
+    };
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      $transaction: vi.fn((run: (client: typeof tx) => unknown) => run(tx)),
+    } as unknown as PrismaClient;
+    return { prisma, tx };
+  }
+
+  it('returns the consumed stock, voids the order stamp and keeps it only if not handed over', async () => {
+    vi.spyOn(orderEventHub, 'publishOrderStatusUpdated').mockReturnValue(1);
+    const { prisma, tx } = stepBackPrisma({});
+
+    const update = await new PrismaOrderRepository(prisma).updateStatus(
+      'user-1',
+      'order-1',
+      'PREPARING',
+    );
+
+    expect(update).toMatchObject({ status: 'PREPARING', statusRevision: 4 });
+    expect(tx.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'READY', handedOverAt: null }),
+      }),
+    );
+    expect(tx.stockMovement.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orderId: 'order-1', type: 'CONSUMPTION' } }),
+    );
+    expect(tx.loyaltyStamp.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ orderId: 'order-1' }) }),
+    );
+  });
+
+  it('refuses an order already handed over to the customer', async () => {
+    const { prisma, tx } = stepBackPrisma({ handedOverAt: new Date() });
+
+    await expect(
+      new PrismaOrderRepository(prisma).updateStatus('user-1', 'order-1', 'PREPARING'),
+    ).rejects.toMatchObject({ code: 'ORDER_INVALID_STATUS_TRANSITION' });
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses a delivery order whose courier is already on it', async () => {
+    const { prisma, tx } = stepBackPrisma({
+      fulfillmentType: 'DELIVERY',
+      delivery: { id: 'delivery-1', status: 'ACCEPTED' },
+    });
+
+    await expect(
+      new PrismaOrderRepository(prisma).updateStatus('user-1', 'order-1', 'PREPARING'),
+    ).rejects.toMatchObject({ code: 'ORDER_INVALID_STATUS_TRANSITION' });
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('movimientos hechos sin internet (con su hora)', () => {
+  function statusPrisma(lastChangeAt: Date) {
+    const tx = {
+      order: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'order-1',
+          businessId: 'business-1',
+          orderNumber: 12,
+          status: 'PENDING',
+          fulfillmentType: 'DINE_IN',
+          customerId: null,
+          total: new Prisma.Decimal(60),
+          tableId: null,
+          tableSessionId: null,
+          handedOverAt: null,
+          delivery: null,
+          _count: { statusHistory: 1 },
+          statusHistory: [{ createdAt: lastChangeAt }],
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      orderStatusHistory: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      $transaction: vi.fn((run: (client: typeof tx) => unknown) => run(tx)),
+    } as unknown as PrismaClient;
+    return { prisma, tx };
+  }
+
+  it('guarda la hora en que se movió (sin la ruta rápida)', async () => {
+    vi.spyOn(orderEventHub, 'publishOrderStatusUpdated').mockReturnValue(1);
+    const changedAt = new Date('2026-11-29T18:20:00.000Z');
+    const { prisma, tx } = statusPrisma(new Date('2026-11-29T18:00:00.000Z'));
+
+    const update = await new PrismaOrderRepository(prisma).updateStatus(
+      'user-1',
+      'order-1',
+      'PREPARING',
+      {},
+      { changedAt },
+    );
+
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(update?.updatedAt).toEqual(changedAt);
+    expect(tx.orderStatusHistory.create).toHaveBeenCalledWith({
+      data: { orderId: 'order-1', status: 'PREPARING', createdAt: changedAt },
+    });
+  });
+
+  it('nunca queda antes del cambio anterior', async () => {
+    vi.spyOn(orderEventHub, 'publishOrderStatusUpdated').mockReturnValue(1);
+    const last = new Date('2026-11-29T18:30:00.000Z');
+    const { prisma } = statusPrisma(last);
+
+    const update = await new PrismaOrderRepository(prisma).updateStatus(
+      'user-1',
+      'order-1',
+      'PREPARING',
+      {},
+      { changedAt: new Date('2026-11-29T18:20:00.000Z') },
+    );
+
+    expect(update?.updatedAt).toEqual(new Date(last.getTime() + 1));
+  });
+
+  it('entregado sin internet queda con la hora en que se entregó', async () => {
+    const existing = orderRow();
+    const handedOverAt = new Date('2026-11-29T18:40:00.000Z');
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const findFirst = vi
+      .fn()
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce({ ...existing, handedOverAt });
+    const prisma = { order: { findFirst, updateMany } } as unknown as PrismaClient;
+    vi.spyOn(orderEventHub, 'publishDeliveryUpdated').mockReturnValue(1);
+
+    await new PrismaOrderRepository(prisma).handOver('user-1', 'order-1', handedOverAt);
+
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { handedOverAt, handedOverByUserId: 'user-1' } }),
+    );
+  });
+});

@@ -6,6 +6,11 @@ import {
 
 export interface CreateOrderDTO {
   customer: { name: string | null; phone: string | null };
+  /**
+   * Solo pedidos del personal tomados sin internet: cuándo se tomó (ver placedAtFromAge). El
+   * pedido y su primer estado se guardan con esta hora en vez de la hora en que llegó.
+   */
+  placedAt?: Date;
   items: {
     productId: string;
     quantity: number;
