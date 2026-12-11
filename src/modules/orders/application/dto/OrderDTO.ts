@@ -13,6 +13,8 @@ export interface CreateOrderDTO {
     comboChoiceIds?: string[];
     /** Ingredientes de la receta del producto que se quitan en este renglón. */
     removedIngredientIds?: string[];
+    /** Comentario de cocina del renglón ("semi dorado"). */
+    notes?: string;
     expectedUnitPrice?: number;
     expected_unit_price?: number;
   }[];
@@ -79,5 +81,7 @@ export interface UpdateOrderDTO {
     comboChoiceIds?: string[];
     /** Omitido en un renglón existente: se conservan los ingredientes que ya se quitaron. */
     removedIngredientIds?: string[];
+    /** Omitido en un renglón existente: se conserva su comentario. Vacío lo borra. */
+    notes?: string;
   }[];
 }

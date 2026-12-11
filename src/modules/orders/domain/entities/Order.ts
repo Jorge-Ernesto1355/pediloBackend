@@ -47,6 +47,8 @@ export interface OrderItemProps {
   options: OrderItemOptionProps[];
   /** "Sin cebolla": ingredientes de la receta que el cliente pidió quitar. */
   removedIngredients: OrderItemRemovedIngredientProps[];
+  /** Comentario de cocina del renglón ("semi dorado"). */
+  notes?: string | null;
 }
 export interface OrderProps {
   id: string;

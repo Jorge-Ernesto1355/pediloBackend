@@ -50,6 +50,7 @@ import {
   resolveRemovedIngredients,
   type RemovedIngredient,
 } from '../../domain/removedIngredients.js';
+import { normalizeItemNote } from '../../domain/itemNotes.js';
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
@@ -310,6 +311,7 @@ export class PrismaOrderRepository implements OrderRepository {
             discountLabel: string | null;
             options: OrderItemOptionInput[];
             removedIngredients: RemovedIngredient[];
+            notes: string | null;
           }[] = [];
           for (const requested of input.items) {
             const product = productMap.get(requested.productId);
@@ -434,6 +436,7 @@ export class PrismaOrderRepository implements OrderRepository {
                 ...(comboSelections ?? []),
               ],
               removedIngredients,
+              notes: normalizeItemNote(requested.notes) ?? null,
             });
           }
           if (source === 'PUBLIC')
@@ -546,6 +549,7 @@ export class PrismaOrderRepository implements OrderRepository {
               subtotal: product.price,
               options: [REWARD_ITEM_OPTION],
               removedIngredients: [],
+              notes: null,
             };
           }
           const orderSubtotal = round2(subtotal + (rewardItem?.subtotal ?? 0));
@@ -1135,6 +1139,8 @@ export class PrismaOrderRepository implements OrderRepository {
           options: OrderItemOptionInput[];
           /** undefined: renglón existente que conserva los ingredientes que ya se quitaron. */
           removedIngredients: RemovedIngredient[] | undefined;
+          /** undefined: renglón existente que conserva su comentario. */
+          notes: string | null | undefined;
         }> = [];
 
         for (const requested of input.items) {
@@ -1296,6 +1302,7 @@ export class PrismaOrderRepository implements OrderRepository {
                   ...(comboSelections ?? []),
                 ],
             removedIngredients,
+            notes: normalizeItemNote(requested.notes),
           });
         }
 
@@ -1429,7 +1436,10 @@ export class PrismaOrderRepository implements OrderRepository {
             subtotal: item.subtotal,
           };
           if (item.id) {
-            await tx.orderItem.update({ where: { id: item.id }, data });
+            await tx.orderItem.update({
+              where: { id: item.id },
+              data: { ...data, ...(item.notes !== undefined ? { notes: item.notes } : {}) },
+            });
             await tx.orderItemOption.deleteMany({ where: { orderItemId: item.id } });
             await tx.orderItemOption.createMany({
               data: item.options.map((option) => ({ orderItemId: item.id!, ...option })),
@@ -1448,6 +1458,7 @@ export class PrismaOrderRepository implements OrderRepository {
               data: {
                 orderId,
                 ...data,
+                notes: item.notes ?? null,
                 options: { create: item.options },
                 removedIngredients: { create: item.removedIngredients ?? [] },
               },
@@ -2110,6 +2121,7 @@ async function toDomain(
         ingredientId: removed.ingredientId,
         name: removed.name,
       })),
+      notes: item.notes ?? null,
     })),
     statusHistory: row.statusHistory.map((entry) => ({
       status: entry.status as OrderStatus,

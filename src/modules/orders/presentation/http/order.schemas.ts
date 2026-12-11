@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { phoneSchema } from '@/shared/validation/phone.js';
+import { ORDER_ITEM_NOTE_MAX_LENGTH } from '../../domain/itemNotes.js';
 export const orderIdSchema = z.object({ orderId: z.string().trim().min(1) });
 export const businessIdSchema = z.object({ businessId: z.string().trim().min(1) });
 export const orderItemSchema = z
@@ -10,6 +11,8 @@ export const orderItemSchema = z
     comboChoiceIds: z.array(z.string().trim().min(1)).max(50).optional(),
     /** "Sin cebolla": ingredientes de la receta del producto que se quitan en este renglón. */
     removedIngredientIds: z.array(z.string().trim().min(1)).max(50).optional(),
+    /** Comentario de cocina del renglón ("semi dorado"). Vacío = sin comentario. */
+    notes: z.string().trim().max(ORDER_ITEM_NOTE_MAX_LENGTH).optional(),
     expectedUnitPrice: z.number().finite().nonnegative().optional(),
     expected_unit_price: z.number().finite().nonnegative().optional(),
   })
