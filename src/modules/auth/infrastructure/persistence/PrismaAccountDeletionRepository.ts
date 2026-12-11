@@ -3,12 +3,20 @@ import {
   AccountDeletionAssets,
   AccountDeletionRepository,
 } from '../../application/ports/AccountDeletionRepository.js';
+import {
+  authUserCache,
+  type AuthUserCacheInvalidator,
+} from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 export class PrismaAccountDeletionRepository implements AccountDeletionRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly userCache: AuthUserCacheInvalidator = authUserCache,
+  ) {}
 
   async deleteByUserId(userId: string): Promise<AccountDeletionAssets> {
-    return this.prisma.$transaction(async (transaction) => {
+    let revokedTokens: string[] = [];
+    const assets = await this.prisma.$transaction(async (transaction) => {
       const user = await transaction.user.findUnique({
         where: { id: userId },
         select: { businessId: true, email: true },
@@ -43,6 +51,11 @@ export class PrismaAccountDeletionRepository implements AccountDeletionRepositor
 
       // Remove Better Auth and application-owned records explicitly before the
       // business. This keeps the deletion independent of database cascade order.
+      const sessions = await transaction.session.findMany({
+        where: { userId },
+        select: { token: true },
+      });
+      revokedTokens = sessions.map((session) => session.token);
       await transaction.session.deleteMany({ where: { userId } });
       await transaction.account.deleteMany({ where: { userId } });
       await transaction.passwordResetToken.deleteMany({ where: { userId } });
@@ -61,5 +74,10 @@ export class PrismaAccountDeletionRepository implements AccountDeletionRepositor
       await transaction.user.deleteMany({ where: { id: userId } });
       return assets;
     });
+    await Promise.all([
+      this.userCache.revokeSessions(revokedTokens),
+      this.userCache.invalidateUser(userId),
+    ]);
+    return assets;
   }
 }

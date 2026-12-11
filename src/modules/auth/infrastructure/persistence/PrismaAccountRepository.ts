@@ -1,6 +1,10 @@
 import { OrderStatus, Prisma, PrismaClient } from '@prisma/client';
 import { AccountProfile, AccountRepository } from '../../application/ports/AccountRepository.js';
 import { EmailVerificationTokenRepository } from '../../application/ports/EmailVerificationTokenRepository.js';
+import {
+  authUserCache,
+  type AuthUserCacheInvalidator,
+} from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 const generatedOrderStatuses: OrderStatus[] = [
   OrderStatus.PREPARING,
@@ -10,7 +14,10 @@ const generatedOrderStatuses: OrderStatus[] = [
 ];
 
 export class PrismaAccountRepository implements AccountRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly userCache: AuthUserCacheInvalidator = authUserCache,
+  ) {}
 
   async getProfile(userId: string): Promise<AccountProfile | null> {
     const user = await this.prisma.user.findUnique({
@@ -66,6 +73,7 @@ export class PrismaAccountRepository implements AccountRepository {
 
   async updateName(userId: string, name: string): Promise<void> {
     await this.prisma.user.update({ where: { id: userId }, data: { name } });
+    await this.userCache.invalidateUser(userId);
   }
 
   async getEmailVerificationTarget(userId: string) {
@@ -79,7 +87,8 @@ export class PrismaAccountRepository implements AccountRepository {
     tokenHash: string,
     now: Date,
   ): Promise<'verified' | 'already-verified' | 'invalid'> {
-    return this.prisma.$transaction(async (transaction) => {
+    let verifiedUserId: string | null = null;
+    const result = await this.prisma.$transaction(async (transaction) => {
       const token = await transaction.emailVerificationToken.findUnique({
         where: { tokenHash },
         select: {
@@ -104,8 +113,11 @@ export class PrismaAccountRepository implements AccountRepository {
         where: { userId: token.userId, usedAt: null },
         data: { usedAt: now },
       });
-      return 'verified';
+      verifiedUserId = token.userId;
+      return 'verified' as const;
     });
+    if (verifiedUserId) await this.userCache.invalidateUser(verifiedUserId);
+    return result;
   }
 }
 

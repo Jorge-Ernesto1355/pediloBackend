@@ -68,9 +68,16 @@ export class BetterAuthProvider implements AuthProvider {
   }
 
   async getSession(headers: Headers): Promise<User | null> {
+    return (await this.getSessionDetails(headers))?.user ?? null;
+  }
+
+  async getSessionDetails(headers: Headers): Promise<{ user: User; expiresAt: Date } | null> {
     const session = await this.auth.api.getSession({ headers });
     if (!session) return null;
-    return this.toDomainUser(session.user as BetterAuthUser);
+    return {
+      user: this.toDomainUser(session.user as BetterAuthUser),
+      expiresAt: new Date(session.session.expiresAt),
+    };
   }
 
   async signOut(headers: Headers): Promise<void> {

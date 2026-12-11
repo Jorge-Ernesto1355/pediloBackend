@@ -1,47 +1,43 @@
-import { createHash } from 'node:crypto';
 import type { RequestHandler, Response } from 'express';
+import { env } from '@/shared/config/env.js';
+import { CacheCrypto } from './CacheCrypto.js';
 import { redisConnection } from './RedisConnection.js';
+import { withRedisTimeout } from './redisTimeout.js';
 
-const KEY_PREFIX = 'pedilo:create-menu:v1';
+// v2: keys use HMAC digests instead of raw user ids and values are AES-256-GCM encrypted.
+const KEY_PREFIX = 'pedilo:create-menu:v2';
 const TTL_SECONDS = 15 * 60;
-const COMMAND_TIMEOUT_MS = 250;
 
 type CachedResponse = { status: number; body: unknown };
 
-function withTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
-  return Promise.race([
-    promise.catch(() => fallback),
-    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), COMMAND_TIMEOUT_MS)),
-  ]);
-}
-
-function resourceKey(path: string): string {
-  return createHash('sha256').update(path).digest('hex').slice(0, 32);
-}
-
 export class CreateMenuResponseCache {
+  constructor(private readonly crypto: CacheCrypto) {}
+
   async get(userId: string, path: string): Promise<CachedResponse | null> {
     const client = redisConnection.get();
     if (!client || !userId) return null;
-    const version = await this.version(userId);
-    const raw = await withTimeout(client.get(this.entryKey(userId, version, path)), null);
+    const key = this.entryKey(userId, await this.version(userId), path);
+    const raw = await withRedisTimeout(client.get(key), null);
     if (!raw) return null;
-    try {
-      return JSON.parse(raw) as CachedResponse;
-    } catch {
-      await withTimeout(client.del(this.entryKey(userId, version, path)), 0);
-      return null;
+    const plaintext = this.crypto.open(raw, key);
+    if (plaintext) {
+      try {
+        const cached = JSON.parse(plaintext) as CachedResponse;
+        if (typeof cached?.status === 'number') return cached;
+      } catch {
+        // fall through: drop the unreadable entry
+      }
     }
+    await withRedisTimeout(client.del(key), 0);
+    return null;
   }
 
   async set(userId: string, path: string, value: CachedResponse): Promise<void> {
     const client = redisConnection.get();
     if (!client || !userId) return;
-    const version = await this.version(userId);
-    await withTimeout(
-      client.set(this.entryKey(userId, version, path), JSON.stringify(value), {
-        EX: TTL_SECONDS,
-      }),
+    const key = this.entryKey(userId, await this.version(userId), path);
+    await withRedisTimeout(
+      client.set(key, this.crypto.seal(JSON.stringify(value), key), { EX: TTL_SECONDS }),
       null,
     );
   }
@@ -49,30 +45,35 @@ export class CreateMenuResponseCache {
   async invalidateUser(userId: string): Promise<void> {
     const client = redisConnection.get();
     if (!client || !userId) return;
-    await withTimeout(client.incr(this.versionKey(userId)), 0);
+    await withRedisTimeout(client.incr(this.versionKey(userId)), 0);
   }
 
   private async version(userId: string): Promise<string> {
     const client = redisConnection.get();
     if (!client) return '0';
-    return (await withTimeout(client.get(this.versionKey(userId)), null)) ?? '0';
+    return (await withRedisTimeout(client.get(this.versionKey(userId)), null)) ?? '0';
   }
 
   private versionKey(userId: string): string {
-    return `${KEY_PREFIX}:user:${userId}:version`;
+    return `${KEY_PREFIX}:user:${this.crypto.digest('user', userId)}:version`;
   }
 
   private entryKey(userId: string, version: string, path: string): string {
-    return `${KEY_PREFIX}:user:${userId}:v${version}:${resourceKey(path)}`;
+    const user = this.crypto.digest('user', userId);
+    return `${KEY_PREFIX}:user:${user}:v${version}:${this.crypto.digest('path', path)}`;
   }
 }
 
-export const createMenuResponseCache = new CreateMenuResponseCache();
+export const createMenuResponseCache = new CreateMenuResponseCache(
+  new CacheCrypto(env.BETTER_AUTH_SECRET, 'create-menu'),
+);
 
 /** Redis read-through cache for authenticated create-menu GET responses. */
 export const cacheCreateMenuResponse: RequestHandler = async (request, response, next) => {
   const userId = request.user?.id;
   if (!userId || request.method !== 'GET') return next();
+  // Per-user data: no CDN, proxy or browser cache may store it; Redis is the only copy.
+  response.setHeader('Cache-Control', 'private, no-store');
   const path = request.originalUrl;
   const cached = await createMenuResponseCache.get(userId, path);
   if (cached) {

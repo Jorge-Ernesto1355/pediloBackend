@@ -11,9 +11,17 @@ import {
   CreateBusinessRepositoryInput,
   UpdateBusinessRepositoryInput,
 } from '../../domain/ports/BusinessRepository.js';
+import {
+  authUserCache,
+  type AuthUserCacheInvalidator,
+} from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 export class PrismaBusinessRepository implements BusinessRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    // /me returns user.businessId, so creating or deleting a business refreshes cached users.
+    private readonly userCache: AuthUserCacheInvalidator = authUserCache,
+  ) {}
 
   async create(input: CreateBusinessRepositoryInput): Promise<Business> {
     try {
@@ -73,6 +81,7 @@ export class PrismaBusinessRepository implements BusinessRepository {
           include: { businessSchedule: true, ubicationMaps: true },
         });
       });
+      await this.userCache.invalidateUser(input.ownerUserId);
       return this.toDomain(row);
     } catch (error) {
       if (isUniqueError(error)) throw new BusinessAlreadyExistsError();
@@ -203,13 +212,19 @@ export class PrismaBusinessRepository implements BusinessRepository {
 
   async delete(id: string): Promise<boolean> {
     try {
-      await this.prisma.$transaction(async (transaction) => {
+      const affectedUserIds = await this.prisma.$transaction(async (transaction) => {
+        const users = await transaction.user.findMany({
+          where: { businessId: id },
+          select: { id: true },
+        });
         await transaction.user.updateMany({
           where: { businessId: id },
           data: { businessId: null },
         });
         await transaction.business.delete({ where: { id } });
+        return users.map((user) => user.id);
       });
+      await Promise.all(affectedUserIds.map((userId) => this.userCache.invalidateUser(userId)));
       return true;
     } catch (error) {
       if (isNotFoundError(error)) return false;

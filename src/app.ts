@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { toNodeHandler } from 'better-auth/node';
 
 import { authRouter } from './modules/auth/presentation/http/auht.routes';
+import { getSessionCache } from './modules/auth/presentation/http/auth.dependencies.js';
 import { businessRouter } from './modules/Business/presentation/http/business.routes.js';
 import { categoryRouter } from './modules/Category/presentation/http/category.routes.js';
 import { menuRouter } from './modules/Menu/presentation/http/menu.routes.js';
@@ -80,6 +81,8 @@ export function createApp() {
     '/api/auth',
     betterAuthRateLimiter.middleware(60, 15 * 60 * 1000, (request) => request.ip ?? 'unknown'),
   );
+  // get-session se pide en cada navegación del panel: se sirve desde Redis cuando es posible.
+  app.get('/api/auth/get-session', getSessionCache);
   app.all('/api/auth/*', toNodeHandler(auth));
 
   // A partir de aquí sí podemos parsear JSON para el resto de rutas.

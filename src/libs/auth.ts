@@ -3,6 +3,7 @@ import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { prisma } from './prisma';
 import { authBaseUrl, env, trustedOrigins } from '@/shared/config/env.js';
+import { authUserCache } from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 export const LEGAL_TERMS_VERSION = '1.1';
 export const LEGAL_PRIVACY_VERSION = '1.2';
@@ -68,6 +69,27 @@ export const auth = betterAuth({
               },
             };
           }
+        },
+      },
+      // Keep the Redis copy of the user (/me, requireAuth, /account) in step with better-auth.
+      update: {
+        after: async (user) => {
+          await authUserCache.invalidateUser(user.id);
+        },
+      },
+      delete: {
+        after: async (user) => {
+          await authUserCache.invalidateUser(user.id);
+        },
+      },
+    },
+    session: {
+      // Runs for every deleted session: sign-out, revoke-session(s), password change with
+      // revokeOtherSessions, password reset and user deletion. The cached token stops working
+      // immediately instead of when its Redis TTL ends.
+      delete: {
+        after: async (session) => {
+          await authUserCache.revokeSession(session.token);
         },
       },
     },

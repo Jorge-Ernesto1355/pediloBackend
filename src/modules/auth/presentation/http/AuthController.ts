@@ -45,9 +45,11 @@ export class AuthController {
   };
 
   me = async (req: Request, res: Response) => {
-    const headers = fromNodeHeaders(req.headers);
-    const user = await this.getCurrentUser.execute(headers);
+    const user = req.user?.id
+      ? await this.getCurrentUser.executeForUserId(req.user.id)
+      : await this.getCurrentUser.execute(fromNodeHeaders(req.headers));
 
+    res.setHeader('Cache-Control', 'private, no-store');
     if (!user)
       return res
         .status(401)

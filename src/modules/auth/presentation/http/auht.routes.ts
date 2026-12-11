@@ -1,4 +1,3 @@
-import { PrismaUserRepository } from '../../infrastructure/persistence/PrismaUserRepository';
 import { prisma } from '@/libs/prisma';
 import { LoginUser } from '../../application/use-cases/LoginUser';
 import { RegisterUser } from '../../application/use-cases/RegisterUser';
@@ -6,7 +5,7 @@ import { GetCurrentUser } from '../../application/use-cases/getCurrentUser';
 import { AuthController } from './AuthController';
 import { Router } from 'express';
 import { createRequireAuth } from '@/shared/config/authentication/auth.middleware.js';
-import { authProvider } from './auth.dependencies.js';
+import { authProvider, userRepository } from './auth.dependencies.js';
 import { PrismaPasswordResetRepository } from '../../infrastructure/persistence/PrismaPasswordResetRepository.js';
 import { ResendEmailService } from '../../infrastructure/email/ResendEmailService.js';
 import { PasswordRecoveryService } from '../../application/services/PasswordRecoveryService.js';
@@ -17,8 +16,6 @@ import { DeleteAccount } from '../../application/use-cases/DeleteAccount.js';
 import { PrismaAccountDeletionRepository } from '../../infrastructure/persistence/PrismaAccountDeletionRepository.js';
 import { CloudinaryImageStorage } from '@/modules/Business/infrastructure/storage/CloudinaryImageStorage.js';
 import { CloudinaryProductImageStorage } from '@/modules/Product/infrastructure/storage/CloudinaryProductImageStorage.js';
-
-const userRepository = new PrismaUserRepository(prisma);
 
 const registerUser = new RegisterUser(authProvider);
 const loginUser = new LoginUser(authProvider);

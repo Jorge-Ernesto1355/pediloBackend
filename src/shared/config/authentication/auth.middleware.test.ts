@@ -9,6 +9,7 @@ const response = () => {
   const result = {
     status: vi.fn(),
     json: vi.fn(),
+    setHeader: vi.fn(),
   };
   result.status.mockReturnValue(result);
   return result;
@@ -45,13 +46,16 @@ describe('requireAuth', () => {
     const req = request({ cookie: 'session=valid' });
     const next = vi.fn();
 
-    await middleware(req, response() as never, next);
+    const res = response();
+    await middleware(req, res as never, next);
 
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
     expect(req.user).toEqual({
       id: 'user-1',
       email: 'user@example.com',
       name: 'Test User',
     });
     expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
   });
 });
