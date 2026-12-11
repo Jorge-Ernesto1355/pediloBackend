@@ -24,6 +24,14 @@ export class ProductAccessDeniedError extends ProductError {
   }
 }
 
+export class InvalidProductImageError extends ProductError {
+  readonly httpStatus = 400;
+  readonly code = 'INVALID_IMAGE';
+  constructor() {
+    super('The image file is corrupt or unsupported');
+  }
+}
+
 export class ProductNotFoundError extends ProductError {
   readonly httpStatus = 404;
   readonly code = 'PRODUCT_NOT_FOUND';

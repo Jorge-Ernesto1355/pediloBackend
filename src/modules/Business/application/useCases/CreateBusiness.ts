@@ -1,4 +1,5 @@
 import { Business } from '../../domain/Entities/Business.js';
+import { businessImagePublicId } from '@/shared/images/cloudinary-paths.js';
 import {
     BusinessAlreadyExistsError,
     UserAlreadyHasBusinessError,
@@ -53,7 +54,7 @@ export class CreateBusiness {
         if (!source) return [];
         const image = await this.imageStorage.upload(
             source,
-            `businesses/${id}/${type.toLowerCase()}`,
+            businessImagePublicId(id, type === 'LOGO' ? 'logo' : 'cover'),
             type,
         );
         await this.businessRepository.saveImage(id, { ...image, type });

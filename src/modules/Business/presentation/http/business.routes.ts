@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
+import { imageFileFilter } from '@/shared/validation/image-file.js';
 import { prisma } from '@/libs/prisma.js';
 import { createRequireAuth } from '@/shared/config/authentication/auth.middleware.js';
 import { authProvider } from '@/modules/auth/presentation/http/auth.dependencies.js';
@@ -19,9 +20,7 @@ const imageStorage = new CloudinaryImageStorage();
 const uploadBusinessImages = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 2 },
-  fileFilter: (_request, file, callback) => {
-    callback(null, file.mimetype.startsWith('image/'));
-  },
+  fileFilter: imageFileFilter(),
 });
 const controller = new BusinessController(
   new CreateBusiness(repository, imageStorage),

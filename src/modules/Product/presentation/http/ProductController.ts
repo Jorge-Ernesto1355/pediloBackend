@@ -16,7 +16,10 @@ import {
 import { GetProductAnalyticsSummary } from '../../application/useCases/GetProductAnalyticsSummary.js';
 import { ProductError } from '../../domain/errors/ProductErrors.js';
 import { Product } from '../../domain/entities/Product.js';
-import { isSupportedImageFile } from '@/shared/validation/image-file.js';
+import {
+  isSupportedImageFile,
+  UNSUPPORTED_IMAGE_RESPONSE,
+} from '@/shared/validation/image-file.js';
 import {
   businessIdSchema,
   categoryIdSchema,
@@ -50,7 +53,7 @@ export class ProductController {
 
   create = (request: Request, response: Response) => {
     if (request.file && !isSupportedImageFile(request.file)) {
-      return response.status(400).json({ error: 'Unsupported or invalid image file' });
+      return response.status(400).json(UNSUPPORTED_IMAGE_RESPONSE);
     }
     const params = businessIdSchema.safeParse(request.params);
     const body = createProductSchema.safeParse(parseMultipartBody(request.body));
@@ -121,7 +124,7 @@ export class ProductController {
 
   update = (request: Request, response: Response) => {
     if (request.file && !isSupportedImageFile(request.file)) {
-      return response.status(400).json({ error: 'Unsupported or invalid image file' });
+      return response.status(400).json(UNSUPPORTED_IMAGE_RESPONSE);
     }
     const params = productIdSchema.safeParse(request.params);
     const body = updateProductSchema.safeParse(parseMultipartBody(request.body));

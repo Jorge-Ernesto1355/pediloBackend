@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Product } from '../../domain/entities/Product.js';
 import {
+  InvalidProductImageError,
   ProductNotFoundError,
   ProductSameCategoryError,
 } from '../../domain/errors/ProductErrors.js';
@@ -95,5 +96,100 @@ describe('product use cases', () => {
     await expect(
       new MoveProductToCategory(sameCategory).execute('user-1', 'product-1', 'category-1'),
     ).rejects.toBeInstanceOf(ProductSameCategoryError);
+  });
+
+  it('keeps the current photo when the new one is rejected by storage', async () => {
+    const repo = repository();
+    repo.getImage = vi.fn().mockResolvedValue({
+      url: 'u',
+      publicId: 'product-images/products/product-1',
+      blurUrl: null,
+    });
+    const storage = {
+      upload: vi.fn().mockRejectedValue(new InvalidProductImageError()),
+      delete: vi.fn(),
+    };
+    const imageFile = { buffer: Buffer.from('broken'), mimetype: 'image/png' };
+
+    await expect(
+      new UpdateProduct(repo, storage).execute('user-1', 'product-1', { imageFile }),
+    ).rejects.toBeInstanceOf(InvalidProductImageError);
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(repo.saveImage).not.toHaveBeenCalled();
+  });
+
+  it('does not delete the new photo when it overwrites the same public id', async () => {
+    const repo = repository();
+    const publicId = 'product-images/products/product-1';
+    repo.getImage = vi.fn().mockResolvedValue({ url: 'old', publicId, blurUrl: null });
+    const storage = {
+      upload: vi.fn().mockResolvedValue({ url: 'new', publicId, blurUrl: null }),
+      delete: vi.fn(),
+    };
+    const imageFile = { buffer: Buffer.from('png'), mimetype: 'image/png' };
+
+    await new UpdateProduct(repo, storage).execute('user-1', 'product-1', { imageFile });
+    expect(repo.saveImage).toHaveBeenCalledOnce();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('deletes the previous photo only after the new one is saved under another id', async () => {
+    const repo = repository();
+    repo.getImage = vi.fn().mockResolvedValue({ url: 'old', publicId: 'old-id', blurUrl: null });
+    const storage = {
+      upload: vi.fn().mockResolvedValue({ url: 'new', publicId: 'new-id', blurUrl: null }),
+      delete: vi.fn().mockResolvedValue(undefined),
+    };
+    const imageFile = { buffer: Buffer.from('png'), mimetype: 'image/png' };
+
+    await new UpdateProduct(repo, storage).execute('user-1', 'product-1', { imageFile });
+    expect(storage.delete).toHaveBeenCalledTimes(1);
+    expect(storage.delete).toHaveBeenCalledWith('old-id');
+  });
+
+  it('deletes the product photo from storage after the product is deleted', async () => {
+    const repo = repository();
+    repo.getImage = vi.fn().mockResolvedValue({ publicId: 'product-images/products/product-1' });
+    const storage = { upload: vi.fn(), delete: vi.fn().mockResolvedValue(undefined) };
+
+    await new DeleteProduct(repo, storage).execute('user-1', 'product-1');
+    expect(repo.delete).toHaveBeenCalledWith('user-1', 'product-1');
+    expect(storage.delete).toHaveBeenCalledWith('product-images/products/product-1');
+  });
+
+  it('keeps the photo when the product cannot be deleted', async () => {
+    const repo = repository();
+    repo.getImage = vi.fn().mockResolvedValue({ publicId: 'product-images/products/product-1' });
+    repo.delete = vi.fn().mockRejectedValue(new Error('PRODUCT_HAS_ORDERS'));
+    const storage = { upload: vi.fn(), delete: vi.fn() };
+
+    await expect(new DeleteProduct(repo, storage).execute('user-1', 'product-1')).rejects.toThrow();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('still deletes the product when storage cleanup fails', async () => {
+    const repo = repository();
+    repo.getImage = vi.fn().mockResolvedValue({ publicId: 'product-images/products/product-1' });
+    const storage = { upload: vi.fn(), delete: vi.fn().mockRejectedValue(new Error('down')) };
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      new DeleteProduct(repo, storage).execute('user-1', 'product-1'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('uploads the product photo into its business folder', async () => {
+    const repo = repository();
+    const storage = {
+      upload: vi.fn().mockResolvedValue({ url: 'u', publicId: 'p', blurUrl: 'b' }),
+      delete: vi.fn().mockResolvedValue(undefined),
+    };
+    const imageFile = { buffer: Buffer.from('png'), mimetype: 'image/png' };
+
+    await new UpdateProduct(repo, storage).execute('user-1', 'product-1', { imageFile });
+    expect(storage.upload).toHaveBeenCalledWith(
+      imageFile,
+      'businesses/business-1/products/product-1',
+    );
   });
 });

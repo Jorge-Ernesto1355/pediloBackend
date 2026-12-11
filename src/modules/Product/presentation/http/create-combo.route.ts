@@ -4,7 +4,12 @@ import multer from 'multer';
 import { prisma } from '@/libs/prisma.js';
 import { authProvider } from '@/modules/auth/presentation/http/auth.dependencies.js';
 import { createRequireAuth } from '@/shared/config/authentication/auth.middleware.js';
-import { isSupportedImageFile } from '@/shared/validation/image-file.js';
+import { productImagePublicId } from '@/shared/images/cloudinary-paths.js';
+import {
+  imageFileFilter,
+  isSupportedImageFile,
+  UNSUPPORTED_IMAGE_RESPONSE,
+} from '@/shared/validation/image-file.js';
 import { CloudinaryProductImageStorage } from '../../infrastructure/storage/CloudinaryProductImageStorage.js';
 import { createComboSchema } from './validators/create-combo.schema.js';
 
@@ -13,13 +18,13 @@ const imageStorage = new CloudinaryProductImageStorage();
 const uploadProductImage = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (_request, file, callback) => callback(null, file.mimetype.startsWith('image/')),
+  fileFilter: imageFileFilter(),
 });
 export const createComboRouter = Router();
 
 createComboRouter.post('/products/combos', requireAuth, uploadProductImage.single('image'), async (request, response, next) => {
   if (request.file && !isSupportedImageFile(request.file)) {
-    return response.status(400).json({ error: 'Unsupported or invalid image file' });
+    return response.status(400).json(UNSUPPORTED_IMAGE_RESPONSE);
   }
   const input = createComboSchema.safeParse(parseMultipartBody(request.body));
   if (!input.success) return response.status(400).json({ error: input.error.flatten() });
@@ -118,7 +123,7 @@ createComboRouter.post('/products/combos', requireAuth, uploadProductImage.singl
     try {
       const image = await imageStorage.upload(
         { buffer: request.file.buffer, mimetype: request.file.mimetype },
-        `products/${result.combo.id}`,
+        productImagePublicId(result.combo.businessId, result.combo.id),
       );
       uploadedPublicId = image.publicId;
       await prisma.product.update({

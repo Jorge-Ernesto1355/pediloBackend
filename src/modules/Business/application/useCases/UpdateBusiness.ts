@@ -1,4 +1,5 @@
 import { Business } from '../../domain/Entities/Business.js';
+import { businessImagePublicId } from '@/shared/images/cloudinary-paths.js';
 import {
   BusinessAccessDeniedError,
   BusinessAlreadyExistsError,
@@ -53,7 +54,11 @@ export class UpdateBusiness {
     current?: { publicId: string },
   ) {
     if (source === undefined) return;
-    const image = await this.imageStorage.upload(source, `${id}/${type.toLowerCase()}`, type);
+    const image = await this.imageStorage.upload(
+      source,
+      businessImagePublicId(id, type === 'LOGO' ? 'logo' : 'cover'),
+      type,
+    );
     await this.businessRepository.saveImage(id, { ...image, type });
     if (current && current.publicId !== image.publicId)
       await this.imageStorage.delete(current.publicId);

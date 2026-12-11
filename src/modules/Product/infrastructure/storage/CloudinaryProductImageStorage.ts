@@ -2,9 +2,10 @@ import { v2 as cloudinary } from 'cloudinary';
 import { env } from '@/shared/config/env.js';
 import { ProductImageFile, UploadedProductImage } from '../../domain/entities/ProductImage.js';
 import { ProductImageStorage } from '../../application/ports/ProductImageStorage.js';
+import { InvalidProductImageError } from '../../domain/errors/ProductErrors.js';
+import { assetFolderOf } from '@/shared/images/cloudinary-paths.js';
 
 const PRODUCT_PRESET = {
-  folder: 'product-images',
   quality: 'auto:eco',
   fetch_format: 'auto',
   width: 800,
@@ -31,8 +32,16 @@ export class CloudinaryProductImageStorage implements ProductImageStorage {
     this.configure();
     return new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
-        { ...PRODUCT_PRESET, public_id: publicId, resource_type: 'image', overwrite: true },
+        {
+          ...PRODUCT_PRESET,
+          public_id: publicId,
+          asset_folder: assetFolderOf(publicId),
+          resource_type: 'image',
+          overwrite: true,
+        },
         (error, uploaded) => {
+          // Cloudinary responde 400 cuando no puede decodificar la imagen (corrupta o truncada).
+          if (error?.http_code === 400) return reject(new InvalidProductImageError());
           if (error || !uploaded) return reject(error ?? new Error('Cloudinary upload failed'));
           resolve({
             url: uploaded.secure_url,
