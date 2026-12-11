@@ -36,6 +36,7 @@ import { salesRouter } from './modules/dashboard/presentation/http/sales.routes.
 import { achievementsRouter } from './modules/achievements/presentation/http/achievements.routes.js';
 import { businessSettingsRouter } from './modules/Business/presentation/http/business-settings.routes.js';
 import { accountRouter } from './modules/Account/presentation/http/account.routes.js';
+import { menuImportRouter } from './modules/MenuImport/presentation/http/menu-import.routes.js';
 import { env, trustedOrigins } from './shared/config/env.js';
 import { trustedOriginGuard } from './shared/config/security/origin-guard.js';
 import { PasswordRecoveryRateLimiter } from './modules/auth/presentation/http/passwordRecoveryRateLimiter.js';
@@ -116,6 +117,7 @@ export function createApp() {
   app.use('/api/v1/businesses', feedbackRouter);
   // Public menu checkout must be reachable without a restaurant session.
   app.use('/api/v1/businesses', publicOrderRouter);
+  app.use('/api/v1/businesses', menuImportRouter);
   // Must precede businessRouter: that router has a generic GET /:id route.
   app.use('/api/v1/businesses', globalOptionRouter);
   app.use('/api/v1/businesses', businessRouter);
