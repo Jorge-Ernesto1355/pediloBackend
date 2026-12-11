@@ -16,6 +16,10 @@ export class GetPublicBusinessCatalog {
     return this.repository.getActiveDiscountsBySlug(slug);
   }
 
+  recordPreviousSlugVisit(slug: string): Promise<void> {
+    return this.repository.markPreviousSlugVisited(slug);
+  }
+
   executeSlugByQrCodeToken(token: string): Promise<string | null> {
     return this.repository.getSlugByQrCodeToken(token);
   }

@@ -81,6 +81,14 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
     return business?.slug ?? null;
   }
 
+  async markPreviousSlugVisited(slug: string): Promise<void> {
+    // Una escritura por hora como mucho: un menú muy visitado no escribe en cada visita.
+    await this.prisma.businessSlugHistory.updateMany({
+      where: { slug, lastVisitedAt: { lt: new Date(Date.now() - 60 * 60 * 1000) } },
+      data: { lastVisitedAt: new Date() },
+    });
+  }
+
   async getCatalogBySlug(slug: string): Promise<PublicBusinessCatalog | null> {
     let row = await this.prisma.business.findUnique({
       where: { slug },

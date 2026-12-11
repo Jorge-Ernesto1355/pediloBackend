@@ -104,6 +104,8 @@ export interface PublicBusinessRepository {
   getSlugByQrCodeToken(token: string): Promise<string | null>;
   /** Slug actual del negocio del usuario, o null si aún no tiene negocio. */
   getSlugByOwnerId(userId: string): Promise<string | null>;
+  /** Alguien abrió el menú con una URL anterior: sigue apartada (ver SLUG_RELEASE_AFTER_DAYS). */
+  markPreviousSlugVisited(slug: string): Promise<void>;
 }
 
 /** Catálogo del propio negocio para capturar órdenes desde el panel. */

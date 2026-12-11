@@ -10,6 +10,11 @@ export interface BusinessRepository {
   create(input: CreateBusinessRepositoryInput): Promise<Business>;
   getById(id: string): Promise<Business | null>;
   getBySlug(slug: string): Promise<Business | null>;
+  /**
+   * El slug ya pertenece a otro negocio: es su URL actual o una anterior visitada en los últimos
+   * SLUG_RELEASE_AFTER_DAYS (sus enlaces siguen abriendo su menú). Una anterior sin visitas está libre.
+   */
+  isSlugTaken(slug: string, exceptBusinessId?: string): Promise<boolean>;
   getByUserId(userId: string): Promise<Business | null>;
   list(skip: number, take: number): Promise<Business[]>;
   update(id: string, input: UpdateBusinessRepositoryInput): Promise<Business | null>;

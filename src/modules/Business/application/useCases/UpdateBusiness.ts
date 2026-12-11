@@ -4,6 +4,7 @@ import {
   BusinessAccessDeniedError,
   BusinessAlreadyExistsError,
   BusinessNotFoundError,
+  SlugChangeLimitReachedError,
 } from '../../domain/errors/BusinessErrors.js';
 import { BusinessRepository } from '../../domain/ports/BusinessRepository.js';
 import { isReservedBusinessSlug } from '../../domain/reservedSlugs.js';
@@ -21,10 +22,14 @@ export class UpdateBusiness {
     const owned = await this.businessRepository.getByUserId(userId);
     if (!owned) throw new BusinessAccessDeniedError();
     if (owned.id !== id) throw new BusinessAccessDeniedError();
+    // Aviso temprano; el repositorio lo vuelve a comprobar al guardar (dos guardados a la vez).
+    if (dto.slug && dto.slug !== owned.slug && owned.slugChangesLeft <= 0)
+      throw new SlugChangeLimitReachedError();
     if (
       dto.slug &&
       dto.slug !== owned.slug &&
-      (isReservedBusinessSlug(dto.slug) || (await this.businessRepository.getBySlug(dto.slug)))
+      (isReservedBusinessSlug(dto.slug) ||
+        (await this.businessRepository.isSlugTaken(dto.slug, owned.id)))
     ) {
       throw new BusinessAlreadyExistsError();
     }

@@ -199,4 +199,9 @@ export class CachedPublicBusinessRepository implements PublicBusinessRepository 
   getSlugByOwnerId(userId: string) {
     return this.source.getSlugByOwnerId(userId);
   }
+
+  // Sin caché: cuenta cada visita aunque el menú salga de la caché.
+  markPreviousSlugVisited(slug: string) {
+    return this.source.markPreviousSlugVisited(slug);
+  }
 }

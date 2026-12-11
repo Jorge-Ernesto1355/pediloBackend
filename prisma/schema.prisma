@@ -121,6 +121,9 @@ model Business {
   id              String  @id @default(cuid())
   name            String
   slug            String  @unique
+  /// Veces que el negocio cambió su URL (máximo MAX_SLUG_CHANGES): cada URL anterior queda
+  /// apartada para él, así que sin tope una cuenta podría acaparar URLs.
+  slugChangeCount Int     @default(0)
   qrCodeToken     String  @unique @default(cuid())
   description     String?
   logoUrl         String?
@@ -195,10 +198,13 @@ model BusinessAchievement {
 }
 
 model BusinessSlugHistory {
-  id         String   @id @default(cuid())
-  slug       String   @unique
-  businessId String
-  createdAt  DateTime @default(now())
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  businessId    String
+  createdAt     DateTime @default(now())
+  /// Última vez que alguien abrió el menú con esta URL anterior. Sin visitas en
+  /// SLUG_RELEASE_AFTER_DAYS, otro negocio la puede tomar.
+  lastVisitedAt DateTime @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
