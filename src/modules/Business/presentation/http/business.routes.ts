@@ -14,6 +14,12 @@ import { BusinessController } from './BusinessController.js';
 import { CloudinaryImageStorage } from '../../infrastructure/storage/CloudinaryImageStorage.js';
 import { invalidatePublicMenuAfterSuccess } from './public-menu-invalidation.middleware.js';
 import { cacheCreateMenuResponse } from '@/shared/cache/CreateMenuResponseCache.js';
+import {
+  GetBusinessSetup,
+  UpdateBusinessSetupStep,
+} from '../../application/useCases/BusinessSetupUseCases.js';
+import { PrismaBusinessSetupRepository } from '../../infrastructure/persistence/PrismaBusinessSetupRepository.js';
+import { BusinessSetupController } from './BusinessSetupController.js';
 
 const repository = new PrismaBusinessRepository(prisma);
 const imageStorage = new CloudinaryImageStorage();
@@ -30,6 +36,11 @@ const controller = new BusinessController(
   new DeleteBusiness(repository, imageStorage),
 );
 const requireAuth = createRequireAuth(authProvider);
+const setupRepository = new PrismaBusinessSetupRepository(prisma);
+const setupController = new BusinessSetupController(
+  new GetBusinessSetup(setupRepository),
+  new UpdateBusinessSetupStep(setupRepository),
+);
 
 export const businessRouter = Router();
 businessRouter.use(invalidatePublicMenuAfterSuccess);
@@ -39,6 +50,9 @@ businessRouter.use(invalidatePublicMenuAfterSuccess);
 businessRouter.get('/', (_request, response) => response.status(200).json([]));
 businessRouter.get('/slug/:slug', (_request, response) => response.status(200).json({}));
 businessRouter.get('/mine', requireAuth, cacheCreateMenuResponse, controller.getMine);
+// Primeros pasos: sin caché (cambia al guardar WhatsApp o productos, que viven en otros módulos).
+businessRouter.get('/mine/setup', requireAuth, setupController.get);
+businessRouter.patch('/mine/setup', requireAuth, setupController.update);
 businessRouter.post(
   '/',
   requireAuth,
