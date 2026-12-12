@@ -20,6 +20,8 @@ model User {
   legalTermsVersion       String?
   legalPrivacyVersion     String?
   legalAcceptedAt         DateTime?
+  /// Última versión del tour de la Comanda que el usuario terminó o saltó (null: nunca).
+  comandaTourVersion      Int?
   sessions                Session[]
   accounts                Account[]
   passwordResetTokens     PasswordResetToken[]
