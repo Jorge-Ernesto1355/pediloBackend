@@ -6,6 +6,7 @@ import { authProvider } from '@/modules/auth/presentation/http/auth.dependencies
 import { CreateOrder } from '../../application/useCases/CreateOrder.js';
 import { CreateRestaurantOrder } from '../../application/useCases/CreateRestaurantOrder.js';
 import { GetOrder } from '../../application/useCases/GetOrder.js';
+import { CountOrdersByStatus } from '../../application/useCases/CountOrdersByStatus.js';
 import { ListOrders } from '../../application/useCases/ListOrders.js';
 import { UpdateOrderStatus } from '../../application/useCases/UpdateOrderStatus.js';
 import { UpdateOrder } from '../../application/useCases/UpdateOrder.js';
@@ -34,6 +35,7 @@ const controller = new OrderController(
   new ApproveTableOrder(repository),
   new RejectTableOrder(repository),
   new HandOverOrder(repository),
+  new CountOrdersByStatus(repository),
 );
 const requireAuth = createRequireAuth(authProvider);
 export const publicOrderRouter = Router();
@@ -57,6 +59,7 @@ publicOrderTrackingRouter.get(
 export const orderRouter = Router();
 // Restaurant dashboard creation and every read/update route below are authenticated.
 orderRouter.post('/:businessId/orders/restaurant', requireAuth, controller.createRestaurant);
+orderRouter.get('/:businessId/orders/status-counts', requireAuth, controller.statusCounts);
 orderRouter.get('/:businessId/orders', requireAuth, controller.list);
 orderRouter.get('/orders/:orderId', requireAuth, controller.get);
 orderRouter.patch('/orders/:orderId/status', requireAuth, controller.updateStatus);

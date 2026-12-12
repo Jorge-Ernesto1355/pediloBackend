@@ -13,7 +13,12 @@ import {
   OrderStatus,
   OrderPaymentMethod,
 } from '../../domain/entities/Order.js';
-import { CreateOrderDTO, ListOrdersDTO, UpdateOrderDTO } from '../../application/dto/OrderDTO.js';
+import {
+  CreateOrderDTO,
+  ListOrdersDTO,
+  OrderStatusCountsDTO,
+  UpdateOrderDTO,
+} from '../../application/dto/OrderDTO.js';
 import {
   OrderListEntry,
   OrderRepository,
@@ -946,10 +951,8 @@ export class PrismaOrderRepository implements OrderRepository {
     return row ? await toDomain(row) : null;
   }
 
-  async list(
-    ownerUserId: string,
-    input: ListOrdersDTO,
-  ): Promise<{ orders: Order[]; total: number; entries?: OrderListEntry[] }> {
+  /** Filtros de la lista (negocio, periodo, estado y búsqueda), con el acceso ya validado. */
+  private async listWhere(ownerUserId: string, input: Omit<ListOrdersDTO, 'page' | 'limit'>) {
     const user = await this.prisma.user.findUnique({
       where: { id: ownerUserId },
       select: {
@@ -1029,6 +1032,38 @@ export class PrismaOrderRepository implements OrderRepository {
           }
         : {}),
     } satisfies Prisma.OrderWhereInput;
+    return where;
+  }
+
+  async statusCounts(ownerUserId: string, input: OrderStatusCountsDTO) {
+    const where = await this.listWhere(ownerUserId, input);
+    const count = async (status: OrderStatus | undefined) => {
+      const scoped = status ? { ...where, status } : where;
+      if (!input.groupTables || !isGroupableStatus(status))
+        return this.prisma.order.count({ where: scoped });
+      // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
+      const [sessions, loose] = await Promise.all([
+        this.prisma.order.groupBy({
+          by: ['tableSessionId'],
+          where: { ...scoped, tableSessionId: { not: null } },
+        }),
+        this.prisma.order.count({ where: { ...scoped, tableSessionId: null } }),
+      ]);
+      return sessions.length + loose;
+    };
+    const entries = await Promise.all(
+      [...ORDER_STATUS_VALUES, undefined].map(
+        async (status) => [status ?? 'ALL', await count(status)] as const,
+      ),
+    );
+    return Object.fromEntries(entries) as Record<OrderStatus | 'ALL', number>;
+  }
+
+  async list(
+    ownerUserId: string,
+    input: ListOrdersDTO,
+  ): Promise<{ orders: Order[]; total: number; entries?: OrderListEntry[] }> {
+    const where = await this.listWhere(ownerUserId, input);
     if (
       !input.kitchen &&
       !input.requests &&
@@ -2276,6 +2311,17 @@ function statusLoyalty(
 }
 
 /** Estados donde la comanda junta las rondas de una mesa; en el historial van sueltos. */
+const ORDER_STATUS_VALUES: readonly OrderStatus[] = [
+  'PENDING',
+  'PREPARING',
+  'READY',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'CANCELLED',
+  'PENDING_APPROVAL',
+  'REJECTED',
+];
+
 const GROUPABLE_STATUSES: readonly OrderStatus[] = [
   'PENDING_APPROVAL',
   'PENDING',

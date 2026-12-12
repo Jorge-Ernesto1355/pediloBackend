@@ -189,6 +189,23 @@ export const orderListSchema = z
   })
   .strict();
 
+/** Conteos por estado de la comanda: los filtros de la lista, sin estado ni paginación. */
+export const orderStatusCountsSchema = z
+  .object({
+    period: z.enum(['today', '7d', '30d', 'lastMonth']).optional(),
+    groupTables: z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
+      .optional(),
+    search: z
+      .string()
+      .trim()
+      .max(120)
+      .transform((value) => value || undefined)
+      .optional(),
+  })
+  .strict();
+
 export const trackingTokenSchema = z.object({ token: z.string().trim().min(1).max(64) }).strict();
 
 export const rejectOrderSchema = z

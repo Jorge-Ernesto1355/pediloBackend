@@ -1,6 +1,6 @@
 import { Order, OrderStatus } from '../../domain/entities/Order.js';
 import type { OrderTrackingRecord } from '../../domain/orderTracking.js';
-import { CreateOrderDTO, ListOrdersDTO, UpdateOrderDTO } from '../dto/OrderDTO.js';
+import { CreateOrderDTO, ListOrdersDTO, OrderStatusCountsDTO, UpdateOrderDTO } from '../dto/OrderDTO.js';
 
 export type OrderStatusUpdate = {
   id: string;
@@ -81,6 +81,14 @@ export interface OrderRepository {
    * Con `groupTables` devuelve además `entries` (una por pedido suelto o por cuenta de mesa) y
    * `total` cuenta tarjetas, no pedidos; `orders` trae todos los pedidos de la página.
    */
+  /**
+   * Conteo por estado (y el total sin filtro de estado, en `ALL`) con los mismos filtros y la
+   * misma regla de tarjetas que `list`: una sola consulta para todas las pestañas.
+   */
+  statusCounts(
+    ownerUserId: string,
+    input: OrderStatusCountsDTO,
+  ): Promise<Record<OrderStatus | 'ALL', number>>;
   list(
     ownerUserId: string,
     input: ListOrdersDTO,

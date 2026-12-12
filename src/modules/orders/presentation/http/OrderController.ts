@@ -10,6 +10,7 @@ import type {
   ApproveTableOrder,
   RejectTableOrder,
 } from '../../application/useCases/DecideTableOrder.js';
+import type { CountOrdersByStatus } from '../../application/useCases/CountOrdersByStatus.js';
 import type { HandOverOrder } from '../../application/useCases/HandOverOrder.js';
 import type { OrderStatusTimings } from '../../application/ports/OrderRepository.js';
 import {
@@ -18,6 +19,7 @@ import {
   createRestaurantOrderSchema,
   orderIdSchema,
   orderListSchema,
+  orderStatusCountsSchema,
   orderStatusSchema,
   rejectOrderSchema,
   updateOrderSchema,
@@ -36,6 +38,7 @@ export class OrderController {
     private readonly approveTableOrder: ApproveTableOrder,
     private readonly rejectTableOrder: RejectTableOrder,
     private readonly handOverOrder: HandOverOrder,
+    private readonly countOrdersByStatus: CountOrdersByStatus,
   ) {}
   handOver = (req: Request, res: Response) => {
     const params = orderIdSchema.safeParse(req.params);
@@ -122,6 +125,16 @@ export class OrderController {
         idempotencyKey,
       )
       .then((order) => res.status(201).json({ order: order.toJSON() }))
+      .catch((error) => handle(res, error));
+  };
+  statusCounts = (req: Request, res: Response) => {
+    const params = businessIdSchema.safeParse(req.params);
+    const query = orderStatusCountsSchema.safeParse(req.query);
+    if (!params.success) return bad(res, params.error);
+    if (!query.success) return bad(res, query.error);
+    return this.countOrdersByStatus
+      .execute(req.user!.id, { businessId: params.data.businessId, ...query.data })
+      .then((counts) => res.json({ counts }))
       .catch((error) => handle(res, error));
   };
   get = (req: Request, res: Response) => {

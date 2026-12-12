@@ -53,6 +53,12 @@ export interface CreateOrderDTO {
   /** Solo "Nueva orden": el personal quita el cobro de desechables. */
   packagingWaived?: boolean;
 }
+/** Filtros de los conteos de la comanda: los de la lista, sin estado ni paginación. */
+export type OrderStatusCountsDTO = Pick<
+  ListOrdersDTO,
+  'businessId' | 'search' | 'period' | 'groupTables'
+>;
+
 export interface ListOrdersDTO {
   businessId: string;
   status?: OrderStatus;
