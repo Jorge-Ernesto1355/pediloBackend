@@ -11,6 +11,7 @@ import {
   movementSchema,
   movementsQuerySchema,
   recipeSchema,
+  productRecipesQuerySchema,
   recipeTargetParamsSchema,
   recipeTemplateParamsSchema,
   settingsSchema,
@@ -74,6 +75,13 @@ export class InventoryController {
       limit,
     );
     res.json({ ...result, page, limit });
+  });
+
+  getProductRecipes = this.route(async (req, res) => {
+    const { businessId } = parse(businessParamsSchema, req.params);
+    const { ids } = parse(productRecipesQuerySchema, req.query);
+    const recipes = await this.service.getProductRecipes(userId(req), businessId, ids);
+    res.json({ recipes: Object.fromEntries(recipes) });
   });
 
   getRecipe = this.route(async (req, res) => {

@@ -12,6 +12,19 @@ export const recipeTargetParamsSchema = businessParamsSchema.extend({
   targetId: id,
 });
 
+export const productRecipesQuerySchema = z.object({
+  ids: z
+    .string()
+    .max(100 * 70)
+    .transform((value) =>
+      value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(id).min(1).max(100)),
+});
+
 export const listIngredientsQuerySchema = z
   .object({
     search: z.string().trim().max(80).optional(),

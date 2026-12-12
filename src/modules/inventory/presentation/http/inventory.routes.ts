@@ -36,6 +36,7 @@ inventoryRouter.get(
   requireAuth,
   controller.listMovements,
 );
+inventoryRouter.get(`${base}/recipes/products`, requireAuth, controller.getProductRecipes);
 inventoryRouter.get(`${base}/recipes/:kind/:targetId`, requireAuth, controller.getRecipe);
 inventoryRouter.put(`${base}/recipes/:kind/:targetId`, requireAuth, controller.setRecipe);
 inventoryRouter.get(`${base}/recipe-templates`, requireAuth, controller.listRecipeTemplates);

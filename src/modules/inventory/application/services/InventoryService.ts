@@ -114,6 +114,11 @@ export class InventoryService {
     return this.repository.getRecipe(businessId, target);
   }
 
+  async getProductRecipes(userId: string, businessId: string, productIds: string[]) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.getProductRecipes(businessId, productIds);
+  }
+
   async setRecipe(
     userId: string,
     businessId: string,

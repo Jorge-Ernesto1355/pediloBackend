@@ -81,6 +81,12 @@ export type ProductRecipeTemplateRecord = {
   lines: RecipeLineRecord[];
 };
 
+/** Receta de un producto con las recetas globales ligadas (lo que lee el panel de captura). */
+export type ProductRecipeRecord = {
+  lines: RecipeLineRecord[];
+  templates: ProductRecipeTemplateRecord[];
+};
+
 export type RecipeTemplateInput = {
   name: string;
   lines: { ingredientId: string; quantity: number }[];
@@ -129,6 +135,11 @@ export interface InventoryRepository {
     limit: number,
   ): Promise<{ movements: MovementRecord[]; total: number }>;
   getRecipe(businessId: string, target: RecipeTarget): Promise<RecipeLineRecord[]>;
+  /** Recetas de varios productos en una sola lectura; los que no son del negocio se omiten. */
+  getProductRecipes(
+    businessId: string,
+    productIds: string[],
+  ): Promise<Map<string, ProductRecipeRecord>>;
   setRecipe(
     businessId: string,
     target: RecipeTarget,

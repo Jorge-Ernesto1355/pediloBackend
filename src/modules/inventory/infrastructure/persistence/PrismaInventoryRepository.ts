@@ -7,6 +7,7 @@ import type {
   InventorySettingsRecord,
   MovementInput,
   MovementRecord,
+  ProductRecipeRecord,
   ProductRecipeTemplateRecord,
   RecipeLineRecord,
   RecipeTarget,
@@ -224,6 +225,41 @@ export class PrismaInventoryRepository implements InventoryRepository {
   async getRecipe(businessId: string, target: RecipeTarget) {
     await this.assertTarget(this.prisma, businessId, target);
     return this.readRecipe(this.prisma, target);
+  }
+
+  async getProductRecipes(businessId: string, productIds: string[]) {
+    const ids = [...new Set(productIds)];
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: ids }, businessId },
+      select: { id: true },
+    });
+    const valid = products.map((product) => product.id);
+    const [items, links] = await Promise.all([
+      this.prisma.recipeItem.findMany({
+        where: { productId: { in: valid } },
+        include: { ingredient: { select: { name: true, unit: true } } },
+        orderBy: { ingredient: { name: 'asc' } },
+      }),
+      this.prisma.productRecipeTemplate.findMany({
+        where: { productId: { in: valid }, template: { businessId } },
+        include: { template: { include: templateLinesInclude } },
+        orderBy: { template: { name: 'asc' } },
+      }),
+    ]);
+    const recipes = new Map<string, ProductRecipeRecord>(
+      valid.map((id) => [id, { lines: [], templates: [] }]),
+    );
+    for (const row of items) {
+      if (row.productId) recipes.get(row.productId)?.lines.push(toRecipeLine(row));
+    }
+    for (const { productId, template } of links) {
+      recipes.get(productId)?.templates.push({
+        id: template.id,
+        name: template.name,
+        lines: template.recipeItems.map(toRecipeLine),
+      });
+    }
+    return recipes;
   }
 
   async setRecipe(

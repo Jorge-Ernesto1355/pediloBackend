@@ -139,6 +139,17 @@ describe.skipIf(!url)('inventory (PostgreSQL)', () => {
     expect(bacon).toEqual([
       { ingredientId: ids.bacon, ingredientName: 'Tocino', unit: 'G', quantity: 20 },
     ]);
+
+    // Varias recetas en una sola lectura; un id ajeno al negocio se omite.
+    const batch = await inventory.getProductRecipes(ids.user!, ids.business!, [
+      ids.burger!,
+      'producto-inexistente',
+    ]);
+    expect([...batch.keys()]).toEqual([ids.burger]);
+    expect(batch.get(ids.burger!)?.lines.map((line) => line.ingredientName)).toEqual([
+      'Carne',
+      'Pan',
+    ]);
   });
 
   it('keeps stock untouched until the order is READY, then deducts product and option recipes', async () => {
