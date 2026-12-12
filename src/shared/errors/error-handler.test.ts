@@ -29,3 +29,31 @@ describe('errorHandler uploads', () => {
     expect(JSON.stringify(result.body)).not.toContain('secret');
   });
 });
+
+describe('fileTooLargeHandler', () => {
+  it('turns a multer size limit into a 413 that names the maximum', async () => {
+    const { fileTooLargeHandler, PRODUCT_IMAGE_MAX_BYTES } = await import(
+      '../validation/image-file.js'
+    );
+    const next = vi.fn();
+    fileTooLargeHandler(PRODUCT_IMAGE_MAX_BYTES)(
+      new multer.MulterError('LIMIT_FILE_SIZE', 'image'),
+      {} as Request,
+      {} as Response,
+      next,
+    );
+    const forwarded = next.mock.calls[0]?.[0];
+    const result = run(forwarded);
+    expect(result.status).toBe(413);
+    expect(result.body.error.code).toBe('FILE_TOO_LARGE');
+    expect(result.body.error.message).toContain('5 MB');
+  });
+
+  it('passes other errors along untouched', async () => {
+    const { fileTooLargeHandler } = await import('../validation/image-file.js');
+    const next = vi.fn();
+    const other = new Error('boom');
+    fileTooLargeHandler(1024)(other, {} as Request, {} as Response, next);
+    expect(next).toHaveBeenCalledWith(other);
+  });
+});

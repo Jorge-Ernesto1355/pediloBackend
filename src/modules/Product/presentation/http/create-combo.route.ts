@@ -7,6 +7,8 @@ import { createRequireAuth } from '@/shared/config/authentication/auth.middlewar
 import { productImagePublicId } from '@/shared/images/cloudinary-paths.js';
 import {
   imageFileFilter,
+  fileTooLargeHandler,
+  PRODUCT_IMAGE_MAX_BYTES,
   isSupportedImageFile,
   UNSUPPORTED_IMAGE_RESPONSE,
 } from '@/shared/validation/image-file.js';
@@ -17,7 +19,7 @@ const requireAuth = createRequireAuth(authProvider);
 const imageStorage = new CloudinaryProductImageStorage();
 const uploadProductImage = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  limits: { fileSize: PRODUCT_IMAGE_MAX_BYTES, files: 1 },
   fileFilter: imageFileFilter(),
 });
 export const createComboRouter = Router();
@@ -157,3 +159,4 @@ function parseMultipartBody(body: Record<string, unknown>): Record<string, unkno
   }
   return normalized;
 }
+createComboRouter.use(fileTooLargeHandler(PRODUCT_IMAGE_MAX_BYTES));

@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/node';
+import multer from 'multer';
 import { redactUrlTokens } from './shared/config/security/redact-url-tokens.js';
 
 const environment = process.env.PEDILO_ENV ?? process.env.NODE_ENV ?? 'local';
@@ -20,6 +21,11 @@ Sentry.init({
   release: process.env.SENTRY_RELEASE,
   integrations: [Sentry.expressIntegration()],
   tracesSampleRate: environment === 'production' ? 0.1 : 1.0,
-  beforeSend: (event) => scrubUrls(event),
+  beforeSend: (event, hint) => {
+    // Una foto muy pesada ya se contesta con 413 y un mensaje claro: no es un fallo del servidor.
+    const original = hint?.originalException;
+    if (original instanceof multer.MulterError && original.code === 'LIMIT_FILE_SIZE') return null;
+    return scrubUrls(event);
+  },
   beforeSendTransaction: (event) => scrubUrls(event),
 });

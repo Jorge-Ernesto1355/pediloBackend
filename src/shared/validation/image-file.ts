@@ -1,3 +1,5 @@
+import type { ErrorRequestHandler } from 'express';
+import multer from 'multer';
 import type { Options as MulterOptions } from 'multer';
 import { AppError } from '@/shared/errors/app-error.js';
 
@@ -47,5 +49,24 @@ export function imageFileFilter(
   return (_request, file, callback) => {
     if (SUPPORTED_IMAGE_MIME_TYPES.has(file.mimetype)) return callback(null, true);
     callback(new AppError('Unsupported or invalid image file', 400, code));
+  };
+}
+
+/** Tamaño máximo de la foto de un producto (o combo). */
+export const PRODUCT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Cuando multer corta la subida por peso, responde 413 con el máximo permitido en el mensaje
+ * (el manejador global solo sabe que el archivo es muy grande, no cuál era el límite de la ruta).
+ */
+export function fileTooLargeHandler(maxBytes: number): ErrorRequestHandler {
+  const maxMb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
+  return (error, _request, response, next) => {
+    if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+      return next(
+        new AppError(`The image is too large. The maximum size is ${maxMb} MB`, 413, 'FILE_TOO_LARGE'),
+      );
+    }
+    next(error);
   };
 }
