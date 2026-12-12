@@ -194,6 +194,7 @@ export class PrismaLoyaltyRepository implements LoyaltyRepository {
           id: true,
           stampsCount: true,
           cyclesCompleted: true,
+          publicToken: true,
           customer: { select: { id: true, name: true, phone: true } },
           _count: { select: { rewards: { where: availableRewardWhere(now) } } },
           stamps: {
@@ -216,6 +217,7 @@ export class PrismaLoyaltyRepository implements LoyaltyRepository {
         cyclesCompleted: row.cyclesCompleted,
         availableRewards: row._count.rewards,
         lastStampAt: row.stamps[0]?.createdAt ?? null,
+        cardToken: row.publicToken,
       })),
     };
   }
