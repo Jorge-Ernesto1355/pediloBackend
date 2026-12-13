@@ -1,4 +1,5 @@
 import express from 'express';
+import { queryMetricsMiddleware } from './shared/observability/queryMetrics.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import { toNodeHandler } from 'better-auth/node';
@@ -74,6 +75,7 @@ export function createApp() {
   app.set('trust proxy', env.PEDILO_ENV === 'local' ? false : 1);
   const betterAuthRateLimiter = new PasswordRecoveryRateLimiter();
 
+  app.use(queryMetricsMiddleware);
   app.use(requestLogger);
 
   app.use(
