@@ -72,7 +72,10 @@ import {
   REWARD_ITEM_OPTION,
   round2,
 } from '@/modules/loyalty/domain/loyaltyRules.js';
-import { LoyaltyRewardChangedError, LoyaltyRewardUnavailableError } from '@/modules/loyalty/domain/errors/LoyaltyErrors.js';
+import {
+  LoyaltyRewardChangedError,
+  LoyaltyRewardUnavailableError,
+} from '@/modules/loyalty/domain/errors/LoyaltyErrors.js';
 import {
   autoStampOrderInTx,
   availableRewardProduct,
@@ -331,7 +334,14 @@ export class PrismaOrderRepository implements OrderRepository {
               selectedCounts.set(optionId, (selectedCounts.get(optionId) ?? 0) + 1);
             const activeGroups = [
               ...product.optionGroups,
-              ...(product.globalOptionGroups ?? []).map((link) => ({ ...link.group, productId: product.id, options: link.group.options.map((option) => ({ ...option, optionGroupId: link.group.id })) })),
+              ...(product.globalOptionGroups ?? []).map((link) => ({
+                ...link.group,
+                productId: product.id,
+                options: link.group.options.map((option) => ({
+                  ...option,
+                  optionGroupId: link.group.id,
+                })),
+              })),
             ].filter((group) => group.isActive && !('archivedAt' in group && group.archivedAt));
             const availableOptions = activeGroups.flatMap((group) =>
               group.options.filter((option) => option.isAvailable),
@@ -548,7 +558,10 @@ export class PrismaOrderRepository implements OrderRepository {
             input.loyalty &&
             Math.abs(input.loyalty.expectedDiscount - loyaltyDiscountAmount) >= 0.01
           ) {
-            throw new LoyaltyRewardChangedError(input.loyalty.expectedDiscount, loyaltyDiscountAmount);
+            throw new LoyaltyRewardChangedError(
+              input.loyalty.expectedDiscount,
+              loyaltyDiscountAmount,
+            );
           }
 
           let appliedDiscountId: string | null = null;
@@ -626,8 +639,8 @@ export class PrismaOrderRepository implements OrderRepository {
               notes: input.notes,
               ...(deliveryQuote && input.delivery
                 ? {
-                    deliveryAddress: input.delivery.address,
-                    deliveryNeighborhood: input.delivery.neighborhood,
+                    deliveryAddress: input.delivery.address ?? null,
+                    deliveryNeighborhood: input.delivery.neighborhood ?? null,
                     deliveryReference: input.delivery.reference ?? null,
                     deliveryLatitude: input.delivery.latitude,
                     deliveryLongitude: input.delivery.longitude,
@@ -1062,7 +1075,7 @@ export class PrismaOrderRepository implements OrderRepository {
           include: {
             category: { select: { menuId: true } },
             optionGroups: { include: { options: true } },
-              globalOptionGroups: { include: { group: { include: { options: true } } } },
+            globalOptionGroups: { include: { group: { include: { options: true } } } },
             comboOptionGroups: { include: { products: { include: { product: true } } } },
             comboIncludes: { include: { product: true } },
             recipeItems: { select: { ingredientId: true, ingredient: { select: { name: true } } } },
@@ -1155,13 +1168,21 @@ export class PrismaOrderRepository implements OrderRepository {
                 recipeIngredientsOf(product),
                 requested.removedIngredientIds,
               );
-          if (removedIngredients === null) throw new OrderInvalidRemovedIngredientsError(product.id);
+          if (removedIngredients === null)
+            throw new OrderInvalidRemovedIngredientsError(product.id);
           const selectedCounts = new Map<string, number>();
           for (const optionId of selectedIds)
             selectedCounts.set(optionId, (selectedCounts.get(optionId) ?? 0) + 1);
           const activeGroups = [
             ...product.optionGroups,
-            ...(product.globalOptionGroups ?? []).map((link) => ({ ...link.group, productId: product.id, options: link.group.options.map((option) => ({ ...option, optionGroupId: link.group.id })) })),
+            ...(product.globalOptionGroups ?? []).map((link) => ({
+              ...link.group,
+              productId: product.id,
+              options: link.group.options.map((option) => ({
+                ...option,
+                optionGroupId: link.group.id,
+              })),
+            })),
           ].filter((group) => group.isActive && !('archivedAt' in group && group.archivedAt));
           const availableOptions = activeGroups.flatMap((group) =>
             group.options.filter((option) => option.isAvailable),
@@ -1347,9 +1368,10 @@ export class PrismaOrderRepository implements OrderRepository {
             ...item,
             removedIngredients:
               item.removedIngredients ??
-              (item.id ? oldItems.get(item.id)?.removedIngredients : undefined)?.map(
-                (removed) => ({ ingredientId: removed.ingredientId, name: removed.name }),
-              ) ??
+              (item.id ? oldItems.get(item.id)?.removedIngredients : undefined)?.map((removed) => ({
+                ingredientId: removed.ingredientId,
+                name: removed.name,
+              })) ??
               [],
           })),
           subtotal,
@@ -1468,149 +1490,151 @@ export class PrismaOrderRepository implements OrderRepository {
     // que da el error exacto.
     const fastUpdate =
       status === 'PREPARING' ? await this.startPreparing(ownerUserId, orderId, timings) : null;
-    const update = fastUpdate ?? await this.prisma.$transaction(async (tx) => {
-      const lookupStartedAt = performance.now();
-      const existing = await tx.order.findFirst({
-        where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
-        select: {
-          id: true,
-          businessId: true,
-          orderNumber: true,
-          status: true,
-          fulfillmentType: true,
-          customerId: true,
-          total: true,
-          tableId: true,
-          tableSessionId: true,
-          delivery: { select: { id: true, status: true } },
-          _count: { select: { statusHistory: true } },
-          statusHistory: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-            select: { createdAt: true },
+    const update =
+      fastUpdate ??
+      (await this.prisma.$transaction(async (tx) => {
+        const lookupStartedAt = performance.now();
+        const existing = await tx.order.findFirst({
+          where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
+          select: {
+            id: true,
+            businessId: true,
+            orderNumber: true,
+            status: true,
+            fulfillmentType: true,
+            customerId: true,
+            total: true,
+            tableId: true,
+            tableSessionId: true,
+            delivery: { select: { id: true, status: true } },
+            _count: { select: { statusHistory: true } },
+            statusHistory: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { createdAt: true },
+            },
           },
-        },
-      });
-      timings.lookupMs = performance.now() - lookupStartedAt;
-      if (!existing) return null;
-      // Cancelar un pedido de una cuenta de mesa: la cuenta debe seguir abierta. Se bloquea su
-      // fila para que "Cerrar cuenta" no cobre al mismo tiempo un total que está cambiando.
-      const cancellingTableOrder = status === 'CANCELLED' && existing.tableSessionId !== null;
-      if (cancellingTableOrder) {
-        const open = await tx.$queryRaw<{ id: string }[]>`
+        });
+        timings.lookupMs = performance.now() - lookupStartedAt;
+        if (!existing) return null;
+        // Cancelar un pedido de una cuenta de mesa: la cuenta debe seguir abierta. Se bloquea su
+        // fila para que "Cerrar cuenta" no cobre al mismo tiempo un total que está cambiando.
+        const cancellingTableOrder = status === 'CANCELLED' && existing.tableSessionId !== null;
+        if (cancellingTableOrder) {
+          const open = await tx.$queryRaw<{ id: string }[]>`
           SELECT "id" FROM "table_sessions"
           WHERE "id" = ${existing.tableSessionId} AND "status" = 'OPEN'
           FOR UPDATE`;
-        if (!open.length) throw new OrderTableSessionClosedError();
-      }
-      if (
-        !isStatusChangeAllowed(
-          existing.status,
-          status,
-          existing.fulfillmentType === 'DELIVERY',
-          existing.delivery?.status ?? null,
-          cancellingTableOrder,
-        )
-      )
-        throw new OrderInvalidStatusTransitionError(existing.status, status);
-
-      const databaseStatus = status as PrismaOrderStatus;
-      const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
-      const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
-      const updateStartedAt = performance.now();
-      const changed = await tx.order.updateMany({
-        where: {
-          id: orderId,
-          status: existing.status,
-          // Si otra persona lo movió a otra cuenta justo antes, no se cancela a ciegas.
-          tableSessionId: existing.tableSessionId,
-          business: { users: { some: { id: ownerUserId } } },
-        },
-        data:
-          status === 'CANCELLED'
-            ? {
-                status: databaseStatus,
-                updatedAt,
-                cancelledAt: updatedAt,
-                cancelledByUserId: ownerUserId,
-                cancelledReason: options.cancelReason ?? null,
-              }
-            : { status: databaseStatus, updatedAt },
-      });
-      timings.updateMs = performance.now() - updateStartedAt;
-      if (changed.count !== 1) {
-        const current = await tx.order.findFirst({
-          where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
-          select: { status: true },
-        });
-        if (!current) return null;
-        throw new OrderInvalidStatusTransitionError(current.status, status);
-      }
-
-      // Cancelar el pedido cancela su entrega pendiente o tomada (en la misma transacción).
-      // Si justo la entregaron al repartidor, el cambio condicionado falla y se revierte todo.
-      if (
-        status === 'CANCELLED' &&
-        existing.delivery &&
-        (existing.delivery.status === 'PENDING' || existing.delivery.status === 'ACCEPTED')
-      ) {
-        const cancelled = await tx.delivery.updateMany({
-          where: { id: existing.delivery.id, status: { in: ['PENDING', 'ACCEPTED'] } },
-          data: { status: 'CANCELLED', cancelledAt: updatedAt },
-        });
-        if (cancelled.count !== 1) {
-          throw new OrderInvalidStatusTransitionError(existing.status, status);
+          if (!open.length) throw new OrderTableSessionClosedError();
         }
-        cancelledDeliveryOrderId = existing.id;
-      }
-      if (cancellingTableOrder)
-        cancelledTableOrder = { businessId: existing.businessId, tableId: existing.tableId };
+        if (
+          !isStatusChangeAllowed(
+            existing.status,
+            status,
+            existing.fulfillmentType === 'DELIVERY',
+            existing.delivery?.status ?? null,
+            cancellingTableOrder,
+          )
+        )
+          throw new OrderInvalidStatusTransitionError(existing.status, status);
 
-      const historyStartedAt = performance.now();
-      await tx.orderStatusHistory.create({
-        data: { orderId, status: databaseStatus, createdAt: updatedAt },
-      });
-      timings.historyMs = performance.now() - historyStartedAt;
-      // Ingredients are deducted when the order is READY, in the same transaction
-      // as the status change so both succeed or fail together.
-      if (status === 'READY') stockNotices = await consumeStockForOrder(tx, orderId);
+        const databaseStatus = status as PrismaOrderStatus;
+        const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
+        const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
+        const updateStartedAt = performance.now();
+        const changed = await tx.order.updateMany({
+          where: {
+            id: orderId,
+            status: existing.status,
+            // Si otra persona lo movió a otra cuenta justo antes, no se cancela a ciegas.
+            tableSessionId: existing.tableSessionId,
+            business: { users: { some: { id: ownerUserId } } },
+          },
+          data:
+            status === 'CANCELLED'
+              ? {
+                  status: databaseStatus,
+                  updatedAt,
+                  cancelledAt: updatedAt,
+                  cancelledByUserId: ownerUserId,
+                  cancelledReason: options.cancelReason ?? null,
+                }
+              : { status: databaseStatus, updatedAt },
+        });
+        timings.updateMs = performance.now() - updateStartedAt;
+        if (changed.count !== 1) {
+          const current = await tx.order.findFirst({
+            where: { id: orderId, business: { users: { some: { id: ownerUserId } } } },
+            select: { status: true },
+          });
+          if (!current) return null;
+          throw new OrderInvalidStatusTransitionError(current.status, status);
+        }
 
-      // Tarjeta de lealtad, en la MISMA transacción:
-      // - Cancelar devuelve el premio canjeado y anula un sello vigente.
-      // - Finalizar ("Listo" en local/para llevar) sella solo en modo automático o
-      //   informa si se puede dar el sello a mano.
-      let loyalty: OrderStatusLoyalty | null = null;
-      if (status === 'CANCELLED') {
-        await onOrderCancelledInTx(tx, {
-          businessId: existing.businessId,
-          orderId,
-          userId: ownerUserId,
-          now: updatedAt,
+        // Cancelar el pedido cancela su entrega pendiente o tomada (en la misma transacción).
+        // Si justo la entregaron al repartidor, el cambio condicionado falla y se revierte todo.
+        if (
+          status === 'CANCELLED' &&
+          existing.delivery &&
+          (existing.delivery.status === 'PENDING' || existing.delivery.status === 'ACCEPTED')
+        ) {
+          const cancelled = await tx.delivery.updateMany({
+            where: { id: existing.delivery.id, status: { in: ['PENDING', 'ACCEPTED'] } },
+            data: { status: 'CANCELLED', cancelledAt: updatedAt },
+          });
+          if (cancelled.count !== 1) {
+            throw new OrderInvalidStatusTransitionError(existing.status, status);
+          }
+          cancelledDeliveryOrderId = existing.id;
+        }
+        if (cancellingTableOrder)
+          cancelledTableOrder = { businessId: existing.businessId, tableId: existing.tableId };
+
+        const historyStartedAt = performance.now();
+        await tx.orderStatusHistory.create({
+          data: { orderId, status: databaseStatus, createdAt: updatedAt },
         });
-      } else if (status === 'READY' && existing.fulfillmentType !== 'DELIVERY') {
-        const auto = await autoStampOrderInTx(tx, {
+        timings.historyMs = performance.now() - historyStartedAt;
+        // Ingredients are deducted when the order is READY, in the same transaction
+        // as the status change so both succeed or fail together.
+        if (status === 'READY') stockNotices = await consumeStockForOrder(tx, orderId);
+
+        // Tarjeta de lealtad, en la MISMA transacción:
+        // - Cancelar devuelve el premio canjeado y anula un sello vigente.
+        // - Finalizar ("Listo" en local/para llevar) sella solo en modo automático o
+        //   informa si se puede dar el sello a mano.
+        let loyalty: OrderStatusLoyalty | null = null;
+        if (status === 'CANCELLED') {
+          await onOrderCancelledInTx(tx, {
+            businessId: existing.businessId,
+            orderId,
+            userId: ownerUserId,
+            now: updatedAt,
+          });
+        } else if (status === 'READY' && existing.fulfillmentType !== 'DELIVERY') {
+          const auto = await autoStampOrderInTx(tx, {
+            businessId: existing.businessId,
+            orderId,
+            createdByUserId: ownerUserId,
+            now: updatedAt,
+          });
+          loyalty = statusLoyalty(auto, {
+            status,
+            fulfillmentType: existing.fulfillmentType,
+            customerId: existing.customerId,
+            total: existing.total.toNumber(),
+          });
+        }
+        return {
+          id: existing.id,
           businessId: existing.businessId,
-          orderId,
-          createdByUserId: ownerUserId,
-          now: updatedAt,
-        });
-        loyalty = statusLoyalty(auto, {
+          orderNumber: existing.orderNumber,
           status,
-          fulfillmentType: existing.fulfillmentType,
-          customerId: existing.customerId,
-          total: existing.total.toNumber(),
-        });
-      }
-      return {
-        id: existing.id,
-        businessId: existing.businessId,
-        orderNumber: existing.orderNumber,
-        status,
-        updatedAt,
-        statusRevision: existing._count.statusHistory + 1,
-        loyalty,
-      };
-    });
+          updatedAt,
+          statusRevision: existing._count.statusHistory + 1,
+          loyalty,
+        };
+      }));
     timings.transactionMs = performance.now() - transactionStartedAt;
     publishStockAlerts(stockNotices);
 
@@ -2105,12 +2129,9 @@ async function toDomain(
     })),
     deliveryFee: row.deliveryFee?.toNumber?.() ?? 0,
     delivery:
-      row.fulfillmentType === 'DELIVERY' &&
-      row.deliveryAddress &&
-      row.deliveryLatitude &&
-      row.deliveryLongitude
+      row.fulfillmentType === 'DELIVERY' && row.deliveryLatitude && row.deliveryLongitude
         ? {
-            address: row.deliveryAddress,
+            address: row.deliveryAddress ?? null,
             neighborhood: row.deliveryNeighborhood ?? null,
             reference: row.deliveryReference ?? null,
             latitude: row.deliveryLatitude.toNumber(),

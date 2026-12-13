@@ -20,9 +20,22 @@ export const DELIVERY_ADDRESS_MAX_LENGTH = 200;
 export const DELIVERY_NEIGHBORHOOD_MAX_LENGTH = 100;
 const deliveryAddressSchema = z
   .object({
-    address: z.string().trim().min(5).max(DELIVERY_ADDRESS_MAX_LENGTH),
-    // Colonia: se muestra al repartidor como zona aproximada antes de tomar la entrega.
-    neighborhood: z.string().trim().min(2).max(DELIVERY_NEIGHBORHOOD_MAX_LENGTH),
+    // Dirección y colonia son opcionales: el pin del mapa ya dice dónde entregar. Vacías -> null.
+    address: z
+      .string()
+      .trim()
+      .max(DELIVERY_ADDRESS_MAX_LENGTH)
+      .transform((value) => value || null)
+      .nullable()
+      .optional(),
+    // Colonia: si viene, se muestra al repartidor como zona aproximada antes de tomar la entrega.
+    neighborhood: z
+      .string()
+      .trim()
+      .max(DELIVERY_NEIGHBORHOOD_MAX_LENGTH)
+      .transform((value) => value || null)
+      .nullable()
+      .optional(),
     reference: z
       .string()
       .trim()

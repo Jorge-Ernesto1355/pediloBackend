@@ -26,8 +26,9 @@ export interface CreateOrderDTO {
   paymentMethod?: OrderPaymentMethod;
   /** Solo pedidos públicos a domicilio. */
   delivery?: {
-    address: string;
-    neighborhood: string;
+    /** Opcionales: el pin (latitude/longitude) es lo único obligatorio. */
+    address?: string | null;
+    neighborhood?: string | null;
     reference?: string | null;
     latitude: number;
     longitude: number;

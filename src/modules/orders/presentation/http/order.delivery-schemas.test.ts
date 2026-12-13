@@ -35,7 +35,7 @@ describe('createOrderSchema · domicilio', () => {
     expect(parsed.success).toBe(false);
   });
 
-  it('exige dirección y el envío que vio el cliente', () => {
+  it('exige los datos de entrega y el envío que vio el cliente', () => {
     expect(
       createOrderSchema.safeParse({ ...base, fulfillmentType: 'DELIVERY', expectedDeliveryFee: 45 })
         .success,
@@ -45,17 +45,36 @@ describe('createOrderSchema · domicilio', () => {
     ).toBe(false);
   });
 
-  it('rechaza direcciones demasiado cortas o largas', () => {
-    for (const address of ['Ca 1', 'x'.repeat(201)]) {
-      expect(
-        createOrderSchema.safeParse({
-          ...base,
-          fulfillmentType: 'DELIVERY',
-          delivery: { ...delivery, address },
-          expectedDeliveryFee: 45,
-        }).success,
-      ).toBe(false);
-    }
+  it('rechaza direcciones demasiado largas', () => {
+    expect(
+      createOrderSchema.safeParse({
+        ...base,
+        fulfillmentType: 'DELIVERY',
+        delivery: { ...delivery, address: 'x'.repeat(201) },
+        expectedDeliveryFee: 45,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('con pin, la dirección y la colonia son opcionales (vacías se guardan como null)', () => {
+    const { latitude, longitude } = delivery;
+    const onlyPin = createOrderSchema.parse({
+      ...base,
+      fulfillmentType: 'DELIVERY',
+      delivery: { latitude, longitude },
+      expectedDeliveryFee: 45,
+    });
+    expect(onlyPin.delivery?.address ?? null).toBeNull();
+    expect(onlyPin.delivery?.neighborhood ?? null).toBeNull();
+
+    const blank = createOrderSchema.parse({
+      ...base,
+      fulfillmentType: 'DELIVERY',
+      delivery: { address: '   ', neighborhood: '', latitude, longitude },
+      expectedDeliveryFee: 45,
+    });
+    expect(blank.delivery?.address).toBeNull();
+    expect(blank.delivery?.neighborhood).toBeNull();
   });
 
   it('no acepta distancia ni envío calculados por el cliente', () => {
@@ -75,23 +94,15 @@ describe('createOrderSchema · domicilio', () => {
     expect(createOrderSchema.safeParse({ ...base, expectedDeliveryFee: 30 }).success).toBe(false);
   });
 
-  it('exige la colonia (mínimo 2 y máximo 100 caracteres)', () => {
-    const { address, reference, latitude, longitude } = delivery;
-    const withoutNeighborhood = { address, reference, latitude, longitude };
-    for (const value of [
-      withoutNeighborhood,
-      { ...delivery, neighborhood: ' C ' },
-      { ...delivery, neighborhood: 'x'.repeat(101) },
-    ]) {
-      expect(
-        createOrderSchema.safeParse({
-          ...base,
-          fulfillmentType: 'DELIVERY',
-          delivery: value,
-          expectedDeliveryFee: 45,
-        }).success,
-      ).toBe(false);
-    }
+  it('rechaza colonias de más de 100 caracteres', () => {
+    expect(
+      createOrderSchema.safeParse({
+        ...base,
+        fulfillmentType: 'DELIVERY',
+        delivery: { ...delivery, neighborhood: 'x'.repeat(101) },
+        expectedDeliveryFee: 45,
+      }).success,
+    ).toBe(false);
   });
 
   it('recorta espacios de la colonia', () => {

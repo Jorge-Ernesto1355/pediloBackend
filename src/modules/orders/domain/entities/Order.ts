@@ -141,8 +141,9 @@ export interface OrderDispatch {
 }
 
 export interface OrderDeliverySnapshot {
-  address: string;
-  /** Null solo en pedidos creados antes de existir el campo. */
+  /** Null si el cliente solo marcó el pin en el mapa. */
+  address: string | null;
+  /** Null si el cliente no la escribió (o en pedidos anteriores al campo). */
   neighborhood: string | null;
   reference: string | null;
   latitude: number;
