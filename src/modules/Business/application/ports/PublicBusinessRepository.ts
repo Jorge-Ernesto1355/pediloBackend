@@ -13,6 +13,8 @@ export interface PublicBusinessCatalog {
     payment_card_available?: boolean;
     /** Envío a domicilio: solo `enabled` si la configuración está completa y válida. */
     delivery?: { enabled: boolean; maxDeliveryKm: number | null };
+    /** Cobra desechables en pedidos para llevar y a domicilio (ver PublicProduct.packagingPrice). */
+    packagingEnabled?: boolean;
     ubication: string | null;
     ubicationMaps: { latitude: number; longitude: number } | null;
     businessSchedule: {
@@ -56,6 +58,8 @@ export interface PublicProduct {
   name: string;
   description: string | null;
   price: number;
+  /** Desechable por pieza en pedidos para llevar / a domicilio (0 = no cobra). */
+  packagingPrice?: number;
   priceOriginal?: number;
   priceFinal?: number;
   price_original?: number;
@@ -65,6 +69,11 @@ export interface PublicProduct {
   sortOrder: number;
   isAvailable: boolean;
   optionGroups: PublicOptionGroup[];
+  /**
+   * Ingredientes que el cliente puede quitar ("Sin cebolla"): solo el nombre, nunca cantidades
+   * ni costos. Vacío si el producto no tiene receta.
+   */
+  ingredients?: { ingredientId: string; name: string }[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -104,6 +113,8 @@ export interface PublicBusinessRepository {
   getSlugByQrCodeToken(token: string): Promise<string | null>;
   /** Slug actual del negocio del usuario, o null si aún no tiene negocio. */
   getSlugByOwnerId(userId: string): Promise<string | null>;
+  /** Alguien abrió el menú con una URL anterior: sigue apartada (ver SLUG_RELEASE_AFTER_DAYS). */
+  markPreviousSlugVisited(slug: string): Promise<void>;
 }
 
 /** Catálogo del propio negocio para capturar órdenes desde el panel. */

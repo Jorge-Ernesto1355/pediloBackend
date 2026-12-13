@@ -1,8 +1,15 @@
 import { PrismaClient } from '@prisma/client';
 import { PasswordResetRepository } from '../../application/ports/PasswordResetRepository.js';
+import {
+  authUserCache,
+  type AuthUserCacheInvalidator,
+} from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 export class PrismaPasswordResetRepository implements PasswordResetRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly userCache: AuthUserCacheInvalidator = authUserCache,
+  ) {}
 
   async cleanup(): Promise<void> {
     await this.prisma.passwordResetToken.deleteMany({
@@ -30,7 +37,10 @@ export class PrismaPasswordResetRepository implements PasswordResetRepository {
     passwordHash: string;
     now: Date;
   }): Promise<boolean> {
-    return this.prisma.$transaction(async (transaction) => {
+    // These sessions are deleted with Prisma, outside better-auth's hooks: revoke their cached
+    // copies once the transaction has committed.
+    let revokedTokens: string[] = [];
+    const reset = await this.prisma.$transaction(async (transaction) => {
       const resetToken = await transaction.passwordResetToken.findUnique({
         where: { tokenHash: input.tokenHash },
         select: { id: true, userId: true, expiresAt: true, usedAt: true },
@@ -58,12 +68,19 @@ export class PrismaPasswordResetRepository implements PasswordResetRepository {
         where: { id: account.id },
         data: { password: input.passwordHash },
       });
+      const sessions = await transaction.session.findMany({
+        where: { userId: resetToken.userId },
+        select: { token: true },
+      });
       await transaction.session.deleteMany({ where: { userId: resetToken.userId } });
+      revokedTokens = sessions.map((session) => session.token);
       await transaction.passwordResetToken.updateMany({
         where: { userId: resetToken.userId, usedAt: null },
         data: { usedAt: input.now },
       });
       return true;
     });
+    if (reset) await this.userCache.revokeSessions(revokedTokens);
+    return reset;
   }
 }

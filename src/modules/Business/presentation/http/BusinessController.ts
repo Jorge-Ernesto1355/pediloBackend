@@ -14,7 +14,10 @@ import {
 } from './validators/business.schemas.js';
 import { BusinessError } from '../../domain/errors/BusinessErrors.js';
 import { CreateBusinessDTO, UpdateBusinessDTO } from '../../application/dto/BusinessDTO.js';
-import { isSupportedImageFile } from '@/shared/validation/image-file.js';
+import {
+  isSupportedImageFile,
+  UNSUPPORTED_IMAGE_RESPONSE,
+} from '@/shared/validation/image-file.js';
 
 type UploadedFiles = { [fieldname: string]: Express.Multer.File[] | undefined };
 
@@ -31,7 +34,7 @@ export class BusinessController {
     const filesResult = resolveImageFiles(request);
     if ('error' in filesResult) return response.status(400).json({ error: filesResult.error });
     if (!hasValidImageFiles(filesResult.files)) {
-      return response.status(400).json({ error: 'Unsupported or invalid image file' });
+      return response.status(400).json(UNSUPPORTED_IMAGE_RESPONSE);
     }
     const parsed = createBusinessSchema.safeParse(parseMultipartBody(request.body));
     if (!parsed.success) return response.status(400).json({ error: parsed.error.flatten() });
@@ -91,7 +94,7 @@ export class BusinessController {
     if ('error' in filesResult) return response.status(400).json({ error: filesResult.error });
     const files = filesResult.files;
     if (!hasValidImageFiles(files)) {
-      return response.status(400).json({ error: 'Unsupported or invalid image file' });
+      return response.status(400).json(UNSUPPORTED_IMAGE_RESPONSE);
     }
     const normalizedBody = parseMultipartBody(request.body);
     const hasFiles = Boolean(files.logo?.length || files.cover?.length);

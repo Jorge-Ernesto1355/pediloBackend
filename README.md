@@ -133,6 +133,15 @@ curl -X POST http://localhost:3000/api/v1/auth/forgot-password \
 
 El rate limit actual es un límite en memoria por proceso: 5 solicitudes de forgot password y 10 de reset por IP cada 15 minutos. En un despliegue con múltiples réplicas debe sustituirse por un almacén compartido (por ejemplo Redis) para aplicar el límite globalmente.
 
+## Importar menú desde fotos
+
+Lee fotos de un menú impreso con Claude Haiku 5.5 y devuelve un borrador que el dueño revisa antes de guardar. Endpoints, errores y detalles en [`docs/menu-import.md`](docs/menu-import.md).
+
+```env
+MENU_SCAN_ANTHROPIC_API_KEY=...  # solo para el escáner de menús; sin ella el escaneo responde 503 y el resto funciona igual
+MENU_SCAN_HOURLY_LIMIT=15        # lecturas por usuario por hora, opcional
+```
+
 ## Account
 
 Todas las rutas `/api/v1/account/*` requieren la sesión de Better Auth en cookies. No reciben `userId`; siempre operan sobre el usuario autenticado.

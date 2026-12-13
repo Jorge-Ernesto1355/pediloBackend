@@ -1,5 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
+import {
+  fileTooLargeHandler,
+  imageFileFilter,
+  PRODUCT_IMAGE_MAX_BYTES,
+} from '@/shared/validation/image-file.js';
 import { prisma } from '@/libs/prisma.js';
 import { createRequireAuth } from '@/shared/config/authentication/auth.middleware.js';
 import { authProvider } from '@/modules/auth/presentation/http/auth.dependencies.js';
@@ -28,15 +33,15 @@ const repository = new PrismaProductRepository(prisma);
 const imageStorage = new CloudinaryProductImageStorage();
 const uploadProductImage = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (_request, file, callback) => callback(null, file.mimetype.startsWith('image/')),
+  limits: { fileSize: PRODUCT_IMAGE_MAX_BYTES, files: 1 },
+  fileFilter: imageFileFilter(),
 });
 const controller = new ProductController(
   new CreateProduct(repository, imageStorage),
   new GetProduct(repository),
   new ListProducts(repository),
   new UpdateProduct(repository, imageStorage),
-  new DeleteProduct(repository),
+  new DeleteProduct(repository, imageStorage),
   new SetProductAvailable(repository),
   new MoveProductToCategory(repository),
   new ReorderProducts(repository),
@@ -87,3 +92,4 @@ productRouter.patch('/products/:productId/status', requireAuth, controller.setAv
 productRouter.patch('/products/:productId/category', requireAuth, controller.moveToCategory);
 productRouter.patch('/products/:productId/move-category', requireAuth, controller.moveToCategory);
 productRouter.delete('/products/:productId', requireAuth, controller.remove);
+productRouter.use(fileTooLargeHandler(PRODUCT_IMAGE_MAX_BYTES));

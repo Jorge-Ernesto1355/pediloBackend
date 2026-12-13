@@ -25,6 +25,21 @@ export class RecipeIngredientInvalidError extends AppError {
     super('Recipe uses an ingredient that is not available', 400, 'RECIPE_INGREDIENT_INVALID');
   }
 }
+export class RecipeTemplateNotFoundError extends AppError {
+  constructor() {
+    super('Recipe not found for this business', 404, 'RECIPE_TEMPLATE_NOT_FOUND');
+  }
+}
+export class RecipeTemplateAlreadyExistsError extends AppError {
+  constructor() {
+    super('A recipe with this name already exists', 409, 'RECIPE_TEMPLATE_ALREADY_EXISTS');
+  }
+}
+export class RecipeTemplateProductInvalidError extends AppError {
+  constructor() {
+    super('Recipe uses a product that is not available', 400, 'RECIPE_TEMPLATE_PRODUCT_INVALID');
+  }
+}
 export class InsufficientStockError extends AppError {
   constructor(ingredientNames: string[]) {
     super(`Sin stock suficiente de: ${ingredientNames.join(', ')}`, 409, 'INSUFFICIENT_STOCK');

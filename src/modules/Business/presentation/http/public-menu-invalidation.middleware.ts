@@ -8,9 +8,17 @@ const catalogSource = new PrismaPublicBusinessRepository(prisma);
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+// Este middleware se monta con `router.use` en varios routers que comparten el prefijo
+// `/api/v1/businesses`, así que una misma petición puede atravesarlo muchas veces. Solo la
+// primera pasada registra la invalidación: el resultado depende de `originalUrl`, que es el mismo
+// en todas, y así no se acumulan listeners `finish` (MaxListenersExceededWarning) ni consultas.
+const registeredResponses = new WeakSet<object>();
+
 /** Invalidates only catalog-affecting routers after their database response succeeds. */
 export const invalidatePublicMenuAfterSuccess: RequestHandler = (request, response, next) => {
   if (!MUTATING_METHODS.has(request.method)) return next();
+  if (registeredResponses.has(response)) return next();
+  registeredResponses.add(response);
   // Resolve before the mutation as well so deletes can still invalidate a business
   // that no longer exists by the time the response finishes.
   const businessBeforeMutation = resolveBusinessId(request).catch(() => null);
@@ -37,7 +45,12 @@ async function resolveBusinessId(request: Parameters<RequestHandler>[0]): Promis
   const second = resource[1];
 
   if (!first) return null;
-  if (second === 'menus' || second === 'categories' || second === 'products' || second === 'discounts') {
+  if (
+    second === 'menus' ||
+    second === 'categories' ||
+    second === 'products' ||
+    second === 'discounts'
+  ) {
     return first;
   }
   if (
@@ -60,7 +73,10 @@ async function resolveBusinessId(request: Parameters<RequestHandler>[0]): Promis
 
 async function businessForUser(request: Parameters<RequestHandler>[0]): Promise<string | null> {
   if (!request.user?.id) return null;
-  const user = await prisma.user.findUnique({ where: { id: request.user.id }, select: { businessId: true } });
+  const user = await prisma.user.findUnique({
+    where: { id: request.user.id },
+    select: { businessId: true },
+  });
   return user?.businessId ?? null;
 }
 

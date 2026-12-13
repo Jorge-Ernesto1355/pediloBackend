@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { toNodeHandler } from 'better-auth/node';
 
 import { authRouter } from './modules/auth/presentation/http/auht.routes';
+import { getSessionCache } from './modules/auth/presentation/http/auth.dependencies.js';
 import { businessRouter } from './modules/Business/presentation/http/business.routes.js';
 import { categoryRouter } from './modules/Category/presentation/http/category.routes.js';
 import { menuRouter } from './modules/Menu/presentation/http/menu.routes.js';
@@ -22,7 +23,11 @@ import { errorHandler } from './shared/errors/error-handler.js';
 import { customerRouter } from './modules/Customer/presentation/http/customer.routes.js';
 import { customerDiscountRouter } from './modules/CustomerDiscount/presentation/http/customer-discount.routes.js';
 import { discountRouter } from './modules/Discount/presentation/http/discount.routes.js';
-import { orderRouter, publicOrderRouter } from './modules/orders/presentation/http/order.routes.js';
+import {
+  orderRouter,
+  publicOrderRouter,
+  publicOrderTrackingRouter,
+} from './modules/orders/presentation/http/order.routes.js';
 import { paymentCardRouter } from './modules/Business/presentation/http/payment-card.routes.js';
 import { inventoryRouter } from './modules/inventory/presentation/http/inventory.routes.js';
 import { orderEventsRouter } from './modules/orders/presentation/http/order-events.routes.js';
@@ -31,6 +36,7 @@ import { salesRouter } from './modules/dashboard/presentation/http/sales.routes.
 import { achievementsRouter } from './modules/achievements/presentation/http/achievements.routes.js';
 import { businessSettingsRouter } from './modules/Business/presentation/http/business-settings.routes.js';
 import { accountRouter } from './modules/Account/presentation/http/account.routes.js';
+import { menuImportRouter } from './modules/MenuImport/presentation/http/menu-import.routes.js';
 import { env, trustedOrigins } from './shared/config/env.js';
 import { trustedOriginGuard } from './shared/config/security/origin-guard.js';
 import { PasswordRecoveryRateLimiter } from './modules/auth/presentation/http/passwordRecoveryRateLimiter.js';
@@ -56,6 +62,10 @@ import {
   googleReviewRouter,
   googleReviewTrackingRouter,
 } from './modules/GoogleReviews/presentation/http/google-review.routes.js';
+import {
+  feedbackRouter,
+  publicFeedbackRouter,
+} from './modules/feedback/presentation/http/feedback.routes.js';
 export function createApp() {
   const app = express();
   // Render terminates TLS in its load balancer and forwards the client address.
@@ -80,6 +90,8 @@ export function createApp() {
     '/api/auth',
     betterAuthRateLimiter.middleware(60, 15 * 60 * 1000, (request) => request.ip ?? 'unknown'),
   );
+  // get-session se pide en cada navegación del panel: se sirve desde Redis cuando es posible.
+  app.get('/api/auth/get-session', getSessionCache);
   app.all('/api/auth/*', toNodeHandler(auth));
 
   // A partir de aquí sí podemos parsear JSON para el resto de rutas.
@@ -101,8 +113,11 @@ export function createApp() {
   app.use('/api/v1/businesses', paymentCardRouter);
   app.use('/api/v1/businesses', storeVisitRouter);
   app.use('/api/v1/businesses', googleReviewRouter);
+  // Opiniones de clientes: antes de businessRouter (tiene GET /:id).
+  app.use('/api/v1/businesses', feedbackRouter);
   // Public menu checkout must be reachable without a restaurant session.
   app.use('/api/v1/businesses', publicOrderRouter);
+  app.use('/api/v1/businesses', menuImportRouter);
   // Must precede businessRouter: that router has a generic GET /:id route.
   app.use('/api/v1/businesses', globalOptionRouter);
   app.use('/api/v1/businesses', businessRouter);
@@ -121,6 +136,8 @@ export function createApp() {
   app.use('/api/v1/public', publicDeliveryRouter);
   app.use('/api/v1/public', publicDeliveryDispatchRouter);
   app.use('/api/v1/public', publicLoyaltyRouter);
+  app.use('/api/v1/public', publicOrderTrackingRouter);
+  app.use('/api/v1/public', publicFeedbackRouter);
   app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
   app.use('/api/v1/dashboard', salesRouter);

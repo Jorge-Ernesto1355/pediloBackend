@@ -1,4 +1,5 @@
 import { DiscountStatus, Prisma, PrismaClient } from '@prisma/client';
+import { removableIngredientsOf } from '@/modules/orders/domain/removedIngredients.js';
 import {
   PublicBusinessCatalog,
   PublicDiscountPrice,
@@ -7,6 +8,7 @@ import {
 import { resolveProductImageUrl } from '@/shared/images/product-image.js';
 import { bestDiscountFor, formatLabel } from '@/modules/Discount/domain/pricing.js';
 import { isDeliveryAvailable } from '@/modules/delivery/domain/deliverySettings.js';
+import { packagingUnitPrice } from '@/modules/orders/domain/packaging.js';
 import { parseFeeConfig } from '@/modules/delivery/domain/feePolicy.js';
 
 const catalogInclude = {
@@ -49,6 +51,21 @@ const catalogInclude = {
                   },
                 },
               },
+              // Lo que se puede quitar ("Sin cebolla"): solo nombres.
+              recipeItems: {
+                select: { ingredientId: true, ingredient: { select: { name: true } } },
+              },
+              recipeTemplates: {
+                select: {
+                  template: {
+                    select: {
+                      recipeItems: {
+                        select: { ingredientId: true, ingredient: { select: { name: true } } },
+                      },
+                    },
+                  },
+                },
+              },
               globalOptionGroups: {
                 orderBy: { sortOrder: 'asc' as const },
                 include: {
@@ -81,6 +98,14 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
     return business?.slug ?? null;
   }
 
+  async markPreviousSlugVisited(slug: string): Promise<void> {
+    // Una escritura por hora como mucho: un menú muy visitado no escribe en cada visita.
+    await this.prisma.businessSlugHistory.updateMany({
+      where: { slug, lastVisitedAt: { lt: new Date(Date.now() - 60 * 60 * 1000) } },
+      data: { lastVisitedAt: new Date() },
+    });
+  }
+
   async getCatalogBySlug(slug: string): Promise<PublicBusinessCatalog | null> {
     let row = await this.prisma.business.findUnique({
       where: { slug },
@@ -109,8 +134,10 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
         deliveryEnabled: true,
         maxDeliveryKm: true,
         deliveryFeeConfig: true,
+        packagingEnabled: true,
       },
     });
+    const packagingEnabled = settings?.packagingEnabled ?? false;
     const deliveryAvailable = isDeliveryAvailable({
       enabled: settings?.deliveryEnabled ?? false,
       origin: row.ubicationMaps
@@ -146,6 +173,7 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
           enabled: deliveryAvailable,
           maxDeliveryKm: deliveryAvailable ? (settings?.maxDeliveryKm?.toNumber() ?? null) : null,
         },
+        packagingEnabled,
         ubicationMaps: row.ubicationMaps
           ? {
               latitude: row.ubicationMaps.latitude.toNumber(),
@@ -194,6 +222,13 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
                   priceFinal: product.price.toNumber(),
                   price_original: product.price.toNumber(),
                   price_final: product.price.toNumber(),
+                  // Desechable por pieza si el pedido es para llevar o a domicilio.
+                  packagingPrice: packagingEnabled
+                    ? packagingUnitPrice(
+                        product.packagingPrice?.toNumber?.(),
+                        category.packagingPrice?.toNumber?.(),
+                      )
+                    : 0,
                   discount: null,
                   imageUrl: await resolveProductImageUrl(product.imageUrl),
                   sortOrder: product.sortOrder,
@@ -302,6 +337,7 @@ export class PrismaPublicBusinessRepository implements PublicBusinessRepository 
                         })),
                       })),
                   ].sort((a, b) => a.sortOrder - b.sortOrder),
+                  ingredients: removableIngredientsOf(product),
                 })),
               ),
             })),

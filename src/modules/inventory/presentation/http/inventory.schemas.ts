@@ -12,6 +12,19 @@ export const recipeTargetParamsSchema = businessParamsSchema.extend({
   targetId: id,
 });
 
+export const productRecipesQuerySchema = z.object({
+  ids: z
+    .string()
+    .max(100 * 70)
+    .transform((value) =>
+      value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(id).min(1).max(100)),
+});
+
 export const listIngredientsQuerySchema = z
   .object({
     search: z.string().trim().max(80).optional(),
@@ -66,11 +79,42 @@ export const movementsQuerySchema = z
   })
   .strict();
 
+const recipeLines = z.array(z.object({ ingredientId: id, quantity }).strict()).max(50);
+const uniqueIds = (max: number) =>
+  z
+    .array(id)
+    .max(max)
+    .refine((ids) => new Set(ids).size === ids.length, 'Ids must not repeat');
+
 export const recipeSchema = z
   .object({
-    lines: z.array(z.object({ ingredientId: id, quantity }).strict()).max(50),
+    lines: recipeLines,
+    /** Solo productos: recetas globales ligadas. Omitido conserva las que tenía. */
+    templateIds: uniqueIds(20).optional(),
   })
   .strict();
+
+export const recipeTemplateParamsSchema = businessParamsSchema.extend({ templateId: id });
+
+const templateName = z.string().trim().min(1).max(60);
+
+export const createRecipeTemplateSchema = z
+  .object({
+    name: templateName,
+    lines: recipeLines,
+    productIds: uniqueIds(500).optional(),
+  })
+  .strict();
+
+export const updateRecipeTemplateSchema = z
+  .object({
+    name: templateName,
+    lines: recipeLines,
+    productIds: uniqueIds(500),
+  })
+  .partial()
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, 'At least one field is required');
 
 export const settingsSchema = z
   .object({

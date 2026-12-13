@@ -1,3 +1,8 @@
+import type { ErrorRequestHandler } from 'express';
+import multer from 'multer';
+import type { Options as MulterOptions } from 'multer';
+import { AppError } from '@/shared/errors/app-error.js';
+
 type ImageFileLike = {
   buffer: Buffer;
   mimetype: string;
@@ -19,4 +24,49 @@ export function isSupportedImageFile(file: ImageFileLike): boolean {
 
   const signature = signatures.find(({ mimetype }) => mimetype === file.mimetype);
   return Boolean(signature && signature.bytes.every((byte, index) => file.buffer[index] === byte));
+}
+
+/** Formatos que el servidor acepta (sus firmas se comprueban con isSupportedImageFile). */
+export const SUPPORTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+/** Respuesta para un archivo que no es una imagen admitida o cuyo contenido no coincide. */
+export const UNSUPPORTED_IMAGE_RESPONSE = {
+  error: { code: 'UNSUPPORTED_IMAGE', message: 'Unsupported or invalid image file' },
+} as const;
+
+/**
+ * Filtro de multer: un archivo que no es JPG, PNG, WebP o GIF se rechaza con un error claro en vez
+ * de descartarse en silencio (antes el producto se guardaba sin foto y sin avisar).
+ */
+export function imageFileFilter(
+  code = 'UNSUPPORTED_IMAGE',
+): NonNullable<MulterOptions['fileFilter']> {
+  return (_request, file, callback) => {
+    if (SUPPORTED_IMAGE_MIME_TYPES.has(file.mimetype)) return callback(null, true);
+    callback(new AppError('Unsupported or invalid image file', 400, code));
+  };
+}
+
+/** Tamaño máximo de la foto de un producto (o combo). */
+export const PRODUCT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Cuando multer corta la subida por peso, responde 413 con el máximo permitido en el mensaje
+ * (el manejador global solo sabe que el archivo es muy grande, no cuál era el límite de la ruta).
+ */
+export function fileTooLargeHandler(maxBytes: number): ErrorRequestHandler {
+  const maxMb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
+  return (error, _request, response, next) => {
+    if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+      return next(
+        new AppError(`The image is too large. The maximum size is ${maxMb} MB`, 413, 'FILE_TOO_LARGE'),
+      );
+    }
+    next(error);
+  };
 }

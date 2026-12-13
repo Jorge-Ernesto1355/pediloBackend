@@ -5,6 +5,7 @@ import type {
   InventorySettingsRecord,
   MovementInput,
   RecipeTarget,
+  RecipeTemplateInput,
   UpdateIngredientInput,
 } from '../ports/InventoryRepository.js';
 import { computeStockLevel, lowStockThreshold, type StockAlertNotice } from '../../domain/stock.js';
@@ -113,14 +114,50 @@ export class InventoryService {
     return this.repository.getRecipe(businessId, target);
   }
 
+  async getProductRecipes(userId: string, businessId: string, productIds: string[]) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.getProductRecipes(businessId, productIds);
+  }
+
   async setRecipe(
     userId: string,
     businessId: string,
     target: RecipeTarget,
     lines: { ingredientId: string; quantity: number }[],
+    templateIds?: string[],
   ) {
     await this.repository.assertAccess(userId, businessId);
-    return this.repository.setRecipe(businessId, target, lines);
+    return this.repository.setRecipe(businessId, target, lines, templateIds);
+  }
+
+  async listProductTemplates(userId: string, businessId: string, productId: string) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.listProductTemplates(businessId, productId);
+  }
+
+  async listRecipeTemplates(userId: string, businessId: string) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.listRecipeTemplates(businessId);
+  }
+
+  async createRecipeTemplate(userId: string, businessId: string, input: RecipeTemplateInput) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.createRecipeTemplate(businessId, input);
+  }
+
+  async updateRecipeTemplate(
+    userId: string,
+    businessId: string,
+    templateId: string,
+    input: Partial<RecipeTemplateInput>,
+  ) {
+    await this.repository.assertAccess(userId, businessId);
+    return this.repository.updateRecipeTemplate(businessId, templateId, input);
+  }
+
+  async deleteRecipeTemplate(userId: string, businessId: string, templateId: string) {
+    await this.repository.assertAccess(userId, businessId);
+    await this.repository.deleteRecipeTemplate(businessId, templateId);
   }
 
   async getSettings(userId: string, businessId: string) {

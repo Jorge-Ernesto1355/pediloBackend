@@ -47,6 +47,10 @@ export interface OrderItemProps {
   options: OrderItemOptionProps[];
   /** "Sin cebolla": ingredientes de la receta que el cliente pidió quitar. */
   removedIngredients: OrderItemRemovedIngredientProps[];
+  /** Desechable por pieza que aplicaba al pedirse (0 en mesa o sin cobro). */
+  packagingUnitPrice?: number;
+  /** Comentario de cocina del renglón ("semi dorado"). */
+  notes?: string | null;
 }
 export interface OrderProps {
   id: string;
@@ -61,8 +65,12 @@ export interface OrderProps {
   transferCard?: TransferCardSnapshot;
   subtotal: number;
   discountAmount: number;
-  /** Comida con descuentos, SIN envío. */
+  /** Comida con descuentos más desechables, SIN envío. */
   total: number;
+  /** Desechables cobrados (para llevar / domicilio). Ya incluido en total. */
+  packagingFee?: number;
+  /** El personal quitó el cobro de desechables (la cocina igual sabe cuántos empacar). */
+  packagingWaived?: boolean;
   version: number;
   customerName: string | null;
   customerPhone: string | null;
@@ -99,6 +107,11 @@ export interface OrderProps {
   rejectedAt?: Date | null;
   /** Motivo opcional que dio el mesero al rechazar (lo ve el comensal). */
   rejectedReason?: string | null;
+  /**
+   * Solo en la respuesta de creación de un pedido del menú público (link): la llave con la que
+   * el cliente sigue su solicitud. El personal nunca la recibe.
+   */
+  trackingToken?: string | null;
   cancelledAt?: Date | null;
   /** Motivo opcional que dio el personal al cancelar (p. ej. al quitarlo de la cuenta). */
   cancelledReason?: string | null;

@@ -2,8 +2,10 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { Business, BusinessProps, BusinessScheduleDay } from '../../domain/Entities/Business.js';
 import {
   BusinessAlreadyExistsError,
+  SlugChangeLimitReachedError,
   UserAlreadyHasBusinessError,
 } from '../../domain/errors/BusinessErrors.js';
+import { MAX_SLUG_CHANGES, slugReleaseCutoff } from '../../domain/businessSlug.js';
 import {
   BusinessRepository,
   BusinessImageAsset,
@@ -11,9 +13,17 @@ import {
   CreateBusinessRepositoryInput,
   UpdateBusinessRepositoryInput,
 } from '../../domain/ports/BusinessRepository.js';
+import {
+  authUserCache,
+  type AuthUserCacheInvalidator,
+} from '@/modules/auth/infrastructure/cache/AuthUserCache.js';
 
 export class PrismaBusinessRepository implements BusinessRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    // /me returns user.businessId, so creating or deleting a business refreshes cached users.
+    private readonly userCache: AuthUserCacheInvalidator = authUserCache,
+  ) {}
 
   async create(input: CreateBusinessRepositoryInput): Promise<Business> {
     try {
@@ -21,6 +31,8 @@ export class PrismaBusinessRepository implements BusinessRepository {
         const user = await transaction.user.findUnique({ where: { id: input.ownerUserId } });
         if (!user || user.businessId) throw new UserAlreadyHasBusinessError();
 
+        // Si era la URL anterior (ya liberada) de otro negocio, deja de abrir aquel menú.
+        await transaction.businessSlugHistory.deleteMany({ where: { slug: input.slug } });
         const business = await transaction.business.create({
           data: {
             name: input.name,
@@ -73,6 +85,7 @@ export class PrismaBusinessRepository implements BusinessRepository {
           include: { businessSchedule: true, ubicationMaps: true },
         });
       });
+      await this.userCache.invalidateUser(input.ownerUserId);
       return this.toDomain(row);
     } catch (error) {
       if (isUniqueError(error)) throw new BusinessAlreadyExistsError();
@@ -94,6 +107,20 @@ export class PrismaBusinessRepository implements BusinessRepository {
       include: { businessSchedule: true, ubicationMaps: true },
     });
     return row ? this.toDomain(row) : null;
+  }
+
+  async isSlugTaken(slug: string, exceptBusinessId?: string): Promise<boolean> {
+    const [current, previous] = await Promise.all([
+      this.prisma.business.findUnique({ where: { slug }, select: { id: true } }),
+      this.prisma.businessSlugHistory.findUnique({
+        where: { slug },
+        select: { businessId: true, lastVisitedAt: true },
+      }),
+    ]);
+    if (current && current.id !== exceptBusinessId) return true;
+    if (!previous || previous.businessId === exceptBusinessId) return false;
+    // Anterior de otro negocio: apartada solo mientras la sigan visitando.
+    return previous.lastVisitedAt >= slugReleaseCutoff();
   }
 
   async getByUserId(userId: string): Promise<Business | null> {
@@ -146,8 +173,23 @@ export class PrismaBusinessRepository implements BusinessRepository {
             select: { slug: true },
           });
           if (current && current.slug !== input.slug) {
-            await transaction.businessSlugHistory.create({
-              data: { slug: current.slug, businessId: id },
+            // Cuenta el cambio solo si le quedan: condicionado en la misma escritura para que
+            // dos guardados simultáneos no pasen ambos el límite.
+            const counted = await transaction.business.updateMany({
+              where: { id, slugChangeCount: { lt: MAX_SLUG_CHANGES } },
+              data: { slugChangeCount: { increment: 1 } },
+            });
+            if (counted.count === 0) throw new SlugChangeLimitReachedError();
+            // La nueva deja de ser "anterior": es suya de antes o una ya liberada de otro negocio
+            // (el caso de uso ya comprobó que no está ocupada).
+            await transaction.businessSlugHistory.deleteMany({ where: { slug: input.slug } });
+            // La actual pasa al historial para que sus enlaces sigan funcionando, con el mes sin
+            // visitas contando desde hoy. Si ya estaba (la usó antes), se renueva en vez de
+            // duplicarse (duplicarla rompía el cambio con un 409).
+            await transaction.businessSlugHistory.upsert({
+              where: { slug: current.slug },
+              create: { slug: current.slug, businessId: id },
+              update: { businessId: id, lastVisitedAt: new Date() },
             });
           }
         }
@@ -203,13 +245,19 @@ export class PrismaBusinessRepository implements BusinessRepository {
 
   async delete(id: string): Promise<boolean> {
     try {
-      await this.prisma.$transaction(async (transaction) => {
+      const affectedUserIds = await this.prisma.$transaction(async (transaction) => {
+        const users = await transaction.user.findMany({
+          where: { businessId: id },
+          select: { id: true },
+        });
         await transaction.user.updateMany({
           where: { businessId: id },
           data: { businessId: null },
         });
         await transaction.business.delete({ where: { id } });
+        return users.map((user) => user.id);
       });
+      await Promise.all(affectedUserIds.map((userId) => this.userCache.invalidateUser(userId)));
       return true;
     } catch (error) {
       if (isNotFoundError(error)) return false;
@@ -273,6 +321,7 @@ export class PrismaBusinessRepository implements BusinessRepository {
       id: row.id,
       name: row.name,
       slug: row.slug,
+      slugChangeCount: row.slugChangeCount,
       qrCodeToken: row.qrCodeToken,
       description: row.description,
       logoUrl: row.logoUrl ?? undefined,

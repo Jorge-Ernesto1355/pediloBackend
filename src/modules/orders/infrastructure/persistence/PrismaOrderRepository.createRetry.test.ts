@@ -2,6 +2,11 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { PrismaOrderRepository } from './PrismaOrderRepository.js';
 import { isTransientDbError } from './transientDbError.js';
+import { hashToken } from '@/modules/delivery/domain/deliveryTokens.js';
+import {
+  publicTrackingTokenFor,
+  storedPublicIdempotencyKey,
+} from '../../domain/publicOrderKeys.js';
 
 // Crear un pedido del restaurante no debe fallar por un tropiezo pasajero de la base de datos
 // (choque entre transacciones, conexión caída): se repite solo y sin duplicar.
@@ -27,7 +32,7 @@ function orderRow() {
     customerId: null,
     orderNumber: 7,
     status: 'PENDING' as const,
-    source: 'RESTAURANT' as const,
+    source: 'RESTAURANT' as 'RESTAURANT' | 'PUBLIC',
     subtotal: new Prisma.Decimal(30),
     total: new Prisma.Decimal(30),
     discountAmount: new Prisma.Decimal(0),
@@ -186,5 +191,90 @@ describe('PrismaOrderRepository create retry on transient DB errors', () => {
       new PrismaOrderRepository(prisma).createForRestaurant('user-1', 'business-1', input, KEY),
     ).rejects.toBeDefined();
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PrismaOrderRepository public order with idempotency key', () => {
+  const PUBLIC_KEY = 'public-key-0123456789abcdef0123456789';
+
+  it('stores only the hash of the key and derives the tracking token from it', async () => {
+    const { tx, prisma } = createPrisma([]);
+
+    const result = await new PrismaOrderRepository(prisma).create('business-1', input, PUBLIC_KEY);
+
+    const data = tx.order.create.mock.calls[0]![0].data;
+    expect(data.idempotencyKey).toBe(storedPublicIdempotencyKey(PUBLIC_KEY));
+    expect(data.idempotencyKey).not.toContain(PUBLIC_KEY);
+    expect(data.trackingToken).toBe(hashToken(publicTrackingTokenFor(PUBLIC_KEY)));
+    expect(result.toJSON().trackingToken).toBe(publicTrackingTokenFor(PUBLIC_KEY));
+  });
+
+  it('a retry that finds the saved order returns it with the same tracking token', async () => {
+    const saved = { ...orderRow(), source: 'PUBLIC' as const };
+    const { tx, prisma } = createPrisma([], saved);
+
+    const result = await new PrismaOrderRepository(prisma).create('business-1', input, PUBLIC_KEY);
+
+    expect(tx.order.create).not.toHaveBeenCalled();
+    expect(prisma.order.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          businessId_idempotencyKey: {
+            businessId: 'business-1',
+            idempotencyKey: storedPublicIdempotencyKey(PUBLIC_KEY),
+          },
+        },
+      }),
+    );
+    expect(result.toJSON().id).toBe('order-1');
+    expect(result.toJSON().trackingToken).toBe(publicTrackingTokenFor(PUBLIC_KEY));
+  });
+
+  it('without a key keeps the old behaviour: random token, no lookup', async () => {
+    const { tx, prisma } = createPrisma([]);
+
+    await new PrismaOrderRepository(prisma).create('business-1', input);
+
+    const data = tx.order.create.mock.calls[0]![0].data;
+    expect(data.idempotencyKey ?? null).toBeNull();
+    expect(data.trackingToken).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('PrismaOrderRepository order taken offline (placedAt)', () => {
+  const placedAt = new Date('2026-12-08T14:05:00.000Z');
+
+  it('saves a staff order and its first status with the time it was taken', async () => {
+    const { tx, prisma } = createPrisma([]);
+
+    await new PrismaOrderRepository(prisma).createForRestaurant(
+      'user-1',
+      'business-1',
+      { ...input, placedAt },
+      KEY,
+    );
+
+    const data = tx.order.create.mock.calls[0]![0].data;
+    expect(data.createdAt).toEqual(placedAt);
+    expect(data.statusHistory.create.createdAt).toEqual(placedAt);
+  });
+
+  it('keeps the arrival time when there is no placedAt', async () => {
+    const { tx, prisma } = createPrisma([]);
+
+    await new PrismaOrderRepository(prisma).createForRestaurant('user-1', 'business-1', input, KEY);
+
+    const data = tx.order.create.mock.calls[0]![0].data;
+    expect(data).not.toHaveProperty('createdAt');
+    expect(data.statusHistory.create).not.toHaveProperty('createdAt');
+  });
+
+  it('ignores placedAt on public orders', async () => {
+    const { tx, prisma } = createPrisma([]);
+
+    await new PrismaOrderRepository(prisma).create('business-1', { ...input, placedAt });
+
+    const data = tx.order.create.mock.calls[0]![0].data;
+    expect(data).not.toHaveProperty('createdAt');
   });
 });

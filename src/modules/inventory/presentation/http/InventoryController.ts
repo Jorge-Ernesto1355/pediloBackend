@@ -5,14 +5,18 @@ import type { RecipeTarget } from '../../application/ports/InventoryRepository.j
 import {
   businessParamsSchema,
   createIngredientSchema,
+  createRecipeTemplateSchema,
   ingredientParamsSchema,
   listIngredientsQuerySchema,
   movementSchema,
   movementsQuerySchema,
   recipeSchema,
+  productRecipesQuerySchema,
   recipeTargetParamsSchema,
+  recipeTemplateParamsSchema,
   settingsSchema,
   updateIngredientSchema,
+  updateRecipeTemplateSchema,
 } from './inventory.schemas.js';
 
 const targetKinds = {
@@ -73,25 +77,67 @@ export class InventoryController {
     res.json({ ...result, page, limit });
   });
 
+  getProductRecipes = this.route(async (req, res) => {
+    const { businessId } = parse(businessParamsSchema, req.params);
+    const { ids } = parse(productRecipesQuerySchema, req.query);
+    const recipes = await this.service.getProductRecipes(userId(req), businessId, ids);
+    res.json({ recipes: Object.fromEntries(recipes) });
+  });
+
   getRecipe = this.route(async (req, res) => {
     const { businessId, kind, targetId } = parse(recipeTargetParamsSchema, req.params);
     const lines = await this.service.getRecipe(userId(req), businessId, {
       kind: targetKinds[kind],
       id: targetId,
     });
-    res.json({ lines });
+    // Un producto también trae sus recetas globales ligadas.
+    if (kind !== 'products') return void res.json({ lines });
+    const templates = await this.service.listProductTemplates(userId(req), businessId, targetId);
+    res.json({ lines, templates });
   });
 
   setRecipe = this.route(async (req, res) => {
     const { businessId, kind, targetId } = parse(recipeTargetParamsSchema, req.params);
     const body = parse(recipeSchema, req.body);
+    if (body.templateIds && kind !== 'products')
+      throw new ValidationFailure({ fieldErrors: { templateIds: ['Only products use recipes'] } });
     const lines = await this.service.setRecipe(
       userId(req),
       businessId,
       { kind: targetKinds[kind], id: targetId },
       body.lines,
+      body.templateIds,
     );
-    res.json({ lines });
+    if (kind !== 'products') return void res.json({ lines });
+    const templates = await this.service.listProductTemplates(userId(req), businessId, targetId);
+    res.json({ lines, templates });
+  });
+
+  listRecipeTemplates = this.route(async (req, res) => {
+    const { businessId } = parse(businessParamsSchema, req.params);
+    res.json({ templates: await this.service.listRecipeTemplates(userId(req), businessId) });
+  });
+
+  createRecipeTemplate = this.route(async (req, res) => {
+    const { businessId } = parse(businessParamsSchema, req.params);
+    const body = parse(createRecipeTemplateSchema, req.body);
+    res
+      .status(201)
+      .json({ template: await this.service.createRecipeTemplate(userId(req), businessId, body) });
+  });
+
+  updateRecipeTemplate = this.route(async (req, res) => {
+    const { businessId, templateId } = parse(recipeTemplateParamsSchema, req.params);
+    const body = parse(updateRecipeTemplateSchema, req.body);
+    res.json({
+      template: await this.service.updateRecipeTemplate(userId(req), businessId, templateId, body),
+    });
+  });
+
+  deleteRecipeTemplate = this.route(async (req, res) => {
+    const { businessId, templateId } = parse(recipeTemplateParamsSchema, req.params);
+    await this.service.deleteRecipeTemplate(userId(req), businessId, templateId);
+    res.status(204).send();
   });
 
   getSettings = this.route(async (req, res) => {

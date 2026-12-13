@@ -98,6 +98,8 @@ export interface CardListItem {
   cyclesCompleted: number;
   availableRewards: number;
   lastStampAt: Date | null;
+  /** Para armar el link de la tarjeta sin pedir el detalle de cada cliente. */
+  cardToken: string;
 }
 
 export interface LoyaltySummary {

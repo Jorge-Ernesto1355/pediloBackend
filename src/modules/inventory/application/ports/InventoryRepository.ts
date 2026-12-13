@@ -64,6 +64,35 @@ export type RecipeLineRecord = {
   quantity: number;
 };
 
+/** Receta global: ingredientes compartidos y los productos ligados a ella. */
+export type RecipeTemplateRecord = {
+  id: string;
+  name: string;
+  lines: RecipeLineRecord[];
+  productIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** Receta global vista desde un producto ligado. */
+export type ProductRecipeTemplateRecord = {
+  id: string;
+  name: string;
+  lines: RecipeLineRecord[];
+};
+
+/** Receta de un producto con las recetas globales ligadas (lo que lee el panel de captura). */
+export type ProductRecipeRecord = {
+  lines: RecipeLineRecord[];
+  templates: ProductRecipeTemplateRecord[];
+};
+
+export type RecipeTemplateInput = {
+  name: string;
+  lines: { ingredientId: string; quantity: number }[];
+  productIds?: string[];
+};
+
 export type AlertRecord = {
   id: string;
   ingredientId: string;
@@ -106,11 +135,33 @@ export interface InventoryRepository {
     limit: number,
   ): Promise<{ movements: MovementRecord[]; total: number }>;
   getRecipe(businessId: string, target: RecipeTarget): Promise<RecipeLineRecord[]>;
+  /** Recetas de varios productos en una sola lectura; los que no son del negocio se omiten. */
+  getProductRecipes(
+    businessId: string,
+    productIds: string[],
+  ): Promise<Map<string, ProductRecipeRecord>>;
   setRecipe(
     businessId: string,
     target: RecipeTarget,
     lines: { ingredientId: string; quantity: number }[],
+    /** Solo productos: las recetas globales ligadas. Omitido conserva las que tenía. */
+    templateIds?: string[],
   ): Promise<RecipeLineRecord[]>;
+  listProductTemplates(
+    businessId: string,
+    productId: string,
+  ): Promise<ProductRecipeTemplateRecord[]>;
+  listRecipeTemplates(businessId: string): Promise<RecipeTemplateRecord[]>;
+  createRecipeTemplate(
+    businessId: string,
+    input: RecipeTemplateInput,
+  ): Promise<RecipeTemplateRecord>;
+  updateRecipeTemplate(
+    businessId: string,
+    templateId: string,
+    input: Partial<RecipeTemplateInput>,
+  ): Promise<RecipeTemplateRecord>;
+  deleteRecipeTemplate(businessId: string, templateId: string): Promise<void>;
   getSettings(businessId: string): Promise<InventorySettingsRecord>;
   updateSettings(
     businessId: string,

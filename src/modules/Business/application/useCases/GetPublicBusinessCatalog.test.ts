@@ -28,6 +28,7 @@ function repository(overrides: Partial<PublicBusinessRepository> = {}) {
     getActiveDiscountsForCatalog: vi.fn().mockResolvedValue(discounts),
     getSlugByQrCodeToken: vi.fn(),
     getSlugByOwnerId: vi.fn().mockResolvedValue('tacos'),
+    markPreviousSlugVisited: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   } satisfies PublicBusinessRepository;
 }

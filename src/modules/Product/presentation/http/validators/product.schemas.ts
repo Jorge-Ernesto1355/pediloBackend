@@ -16,12 +16,25 @@ const priceSchema = z
     'Price must have at most two decimal places',
   );
 
+/** Desechable propio: null = el de su categoría; 0 = este producto no lo cobra. */
+const packagingPriceSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(10_000)
+  .refine(
+    (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
+    'Price must have at most two decimal places',
+  )
+  .nullable();
+
 export const createProductSchema = z
   .object({
     categoryId: z.string().trim().min(1),
     name: z.string().trim().min(1).max(150),
     description: z.string().trim().max(1000).nullable().optional(),
     price: priceSchema,
+    packagingPrice: packagingPriceSchema.optional(),
     active: optionalBoolean,
     isAvailable: optionalBoolean,
 
@@ -39,6 +52,7 @@ export const updateProductSchema = z
     name: z.string().trim().min(1).max(150).optional(),
     description: z.string().trim().max(1000).nullable().optional(),
     price: priceSchema.optional(),
+    packagingPrice: packagingPriceSchema.optional(),
     categoryId: z.string().trim().min(1).optional(),
     active: optionalBoolean,
     isAvailable: optionalBoolean,

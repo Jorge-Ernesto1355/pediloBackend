@@ -45,6 +45,7 @@ import { logLoyaltyError } from '../loyaltyLog.js';
 type Tx = Prisma.TransactionClient;
 
 export const ORDER_CANCELLED_VOID_REASON = 'pedido cancelado';
+export const ORDER_BACK_TO_KITCHEN_VOID_REASON = 'pedido regresó a preparación';
 
 export interface LoyaltyProgramRow {
   id: string;
@@ -660,6 +661,44 @@ export async function onOrderCancelledInTx(
     }
   }
   return { releasedRewardId: redeemed?.id ?? null, voidedStampId };
+}
+
+/**
+ * Cocina regresó el pedido de "Listo" a "Preparando" (misma transacción): el sello que se dio
+ * al terminarlo se anula, como si no se hubiera terminado; al volver a "Listo" se sella de
+ * nuevo según el modo del programa. El premio canjeado sigue canjeado (el pedido continúa).
+ * Si la anulación no procede (p. ej. el premio de ese ciclo ya se canjeó), se registra y el
+ * cambio de estado sigue: al volver a "Listo" el pedido ya está sellado y no se sella dos veces.
+ */
+export async function onOrderBackToKitchenInTx(
+  tx: Tx,
+  input: { businessId: string; orderId: string; userId: string | null; now: Date },
+): Promise<{ voidedStampId: string | null }> {
+  const active = await tx.loyaltyStamp.findFirst({
+    where: { orderId: input.orderId, businessId: input.businessId, voidedAt: null },
+    select: { id: true },
+  });
+  if (!active) return { voidedStampId: null };
+  await tx.$executeRawUnsafe('SAVEPOINT loyalty_back_to_kitchen');
+  try {
+    const outcome = await voidStampInTx(tx, {
+      businessId: input.businessId,
+      stampId: active.id,
+      reason: ORDER_BACK_TO_KITCHEN_VOID_REASON,
+      voidedByUserId: input.userId,
+      now: input.now,
+    });
+    await tx.$executeRawUnsafe('RELEASE SAVEPOINT loyalty_back_to_kitchen');
+    return { voidedStampId: outcome.stampId };
+  } catch (error) {
+    await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT loyalty_back_to_kitchen');
+    logLoyaltyError(
+      'back_to_kitchen_void_stamp',
+      { businessId: input.businessId, orderId: input.orderId },
+      error,
+    );
+    return { voidedStampId: null };
+  }
 }
 
 export interface LockedReward {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { phoneSchema } from '@/shared/validation/phone.js';
+import { ORDER_ITEM_NOTE_MAX_LENGTH } from '../../domain/itemNotes.js';
 export const orderIdSchema = z.object({ orderId: z.string().trim().min(1) });
 export const businessIdSchema = z.object({ businessId: z.string().trim().min(1) });
 export const orderItemSchema = z
@@ -10,6 +11,8 @@ export const orderItemSchema = z
     comboChoiceIds: z.array(z.string().trim().min(1)).max(50).optional(),
     /** "Sin cebolla": ingredientes de la receta del producto que se quitan en este renglón. */
     removedIngredientIds: z.array(z.string().trim().min(1)).max(50).optional(),
+    /** Comentario de cocina del renglón ("semi dorado"). Vacío = sin comentario. */
+    notes: z.string().trim().max(ORDER_ITEM_NOTE_MAX_LENGTH).optional(),
     expectedUnitPrice: z.number().finite().nonnegative().optional(),
     expected_unit_price: z.number().finite().nonnegative().optional(),
   })
@@ -109,6 +112,8 @@ export const createRestaurantOrderSchema = z
     loyaltyRewardId: z.string().trim().min(1).max(128).optional(),
     /** Pedido del mesero para una mesa: entra aceptado a la cuenta de la mesa. */
     tableId: z.string().trim().min(1).max(128).optional(),
+    /** Para llevar: el personal quita el cobro de desechables (el cliente trae su recipiente). */
+    packagingWaived: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -153,6 +158,7 @@ export const updateOrderSchema = z
     customerId: z.string().trim().min(1).nullable().optional(),
     fulfillmentType: z.enum(['DINE_IN', 'PICKUP']).optional(),
     paymentMethod: z.enum(['CASH', 'TRANSFER']).optional(),
+    packagingWaived: z.boolean().optional(),
     items: z.array(updateItemSchema).min(1).max(100),
   })
   .strict();
@@ -182,6 +188,8 @@ export const orderListSchema = z
       .enum(['true', 'false'])
       .transform((value) => value === 'true')
       .optional(),
+    // Bandeja de solicitudes de clientes (cocina): por aceptar o ya respondidas.
+    requests: z.enum(['pending', 'approved', 'rejected']).optional(),
     search: z
       .string()
       .trim()
@@ -193,6 +201,25 @@ export const orderListSchema = z
     summary: z.coerce.boolean().default(false),
   })
   .strict();
+
+/** Conteos por estado de la comanda: los filtros de la lista, sin estado ni paginación. */
+export const orderStatusCountsSchema = z
+  .object({
+    period: z.enum(['today', '7d', '30d', 'lastMonth']).optional(),
+    groupTables: z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
+      .optional(),
+    search: z
+      .string()
+      .trim()
+      .max(120)
+      .transform((value) => value || undefined)
+      .optional(),
+  })
+  .strict();
+
+export const trackingTokenSchema = z.object({ token: z.string().trim().min(1).max(64) }).strict();
 
 export const rejectOrderSchema = z
   .object({

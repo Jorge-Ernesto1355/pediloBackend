@@ -6,11 +6,13 @@ export interface CreateCategoryRepositoryInput {
   menuId: string;
   name: string;
   description?: string | null;
+  packagingPrice?: number | null;
 }
 
 export interface UpdateCategoryRepositoryInput {
   name?: string;
   description?: string | null;
+  packagingPrice?: number | null;
 }
 
 export interface ReorderCategoriesRepositoryInput {

@@ -32,6 +32,10 @@ const envSchema = z
     SENTRY_DSN: z.string().url().optional(),
     SENTRY_RELEASE: z.string().min(1).optional(),
     REDIS_URL: z.string().url().optional(),
+    // Escaneo de menús con IA (Claude Haiku 5.5). Key exclusiva del escáner: nombre propio para que
+    // ninguna otra herramienta la tome como ANTHROPIC_API_KEY. Sin key, el escaneo responde 503.
+    MENU_SCAN_ANTHROPIC_API_KEY: z.string().min(1).optional(),
+    MENU_SCAN_HOURLY_LIMIT: z.coerce.number().int().min(1).max(200).default(15),
   })
   .superRefine((values, context) => {
     if (values.NODE_ENV === 'production' && values.BETTER_AUTH_SECRET.length < 32) {

@@ -2,6 +2,7 @@ import { Product } from '../../domain/entities/Product.js';
 import { ProductRepository } from '../../domain/ports/ProductRepository.js';
 import { CreateProductDTO } from '../dto/ProductDTO.js';
 import { ProductImageStorage } from '../ports/ProductImageStorage.js';
+import { productImagePublicId } from '@/shared/images/cloudinary-paths.js';
 
 export class CreateProduct {
   constructor(
@@ -19,10 +20,13 @@ export class CreateProduct {
     const repository = this.repository;
     if (!imageStorage || !repository.saveImage)
       throw new Error('Product image services are not configured');
-    const productId = product.toJSON().id;
+    const { id: productId, businessId: productBusinessId } = product.toJSON();
     let uploadedPublicId: string | undefined;
     try {
-      const image = await imageStorage.upload(imageFile, `products/${productId}`);
+      const image = await imageStorage.upload(
+        imageFile,
+        productImagePublicId(productBusinessId, productId),
+      );
       uploadedPublicId = image.publicId;
       await repository.saveImage(ownerUserId, productId, image);
     } catch (error) {

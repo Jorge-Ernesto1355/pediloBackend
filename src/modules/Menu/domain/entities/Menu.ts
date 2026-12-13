@@ -2,6 +2,8 @@ export interface MenuCategorySummary {
   id: string;
   name: string;
   description: string | null;
+  /** Desechable por pieza que heredan sus productos (null = sin cobro). */
+  packagingPrice?: number | null;
   sortOrder: number;
   isActive: boolean;
   products: MenuProduct[];
@@ -67,6 +69,8 @@ export interface MenuProduct {
   name: string;
   description: string | null;
   price: number;
+  /** Desechable propio; null = el de su categoría. */
+  packagingPrice?: number | null;
   imageUrl: string | null;
   imageBlurUrl: string | null;
   sortOrder: number;

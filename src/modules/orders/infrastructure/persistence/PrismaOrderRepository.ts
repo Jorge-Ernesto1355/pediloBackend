@@ -13,7 +13,12 @@ import {
   OrderStatus,
   OrderPaymentMethod,
 } from '../../domain/entities/Order.js';
-import { CreateOrderDTO, ListOrdersDTO, UpdateOrderDTO } from '../../application/dto/OrderDTO.js';
+import {
+  CreateOrderDTO,
+  ListOrdersDTO,
+  OrderStatusCountsDTO,
+  UpdateOrderDTO,
+} from '../../application/dto/OrderDTO.js';
 import {
   OrderListEntry,
   OrderRepository,
@@ -46,14 +51,26 @@ import { calculateCustomerDiscountAmount } from '@/modules/CustomerDiscount/doma
 import { CustomerDiscountApplicationFailedError } from '@/modules/CustomerDiscount/domain/CustomerDiscountErrors.js';
 import { CustomerDisabledError } from '@/modules/Customer/domain/errors/CustomerErrors.js';
 import { resolveComboSelections } from '../../domain/comboSelection.js';
+import { isStatusChangeAllowed } from '../../domain/statusTransitions.js';
+import { trackingStateOf, type OrderTrackingRecord } from '../../domain/orderTracking.js';
+import { canRateOrder } from '@/modules/feedback/domain/orderFeedback.js';
+import { generateToken, hashToken } from '@/modules/delivery/domain/deliveryTokens.js';
 import {
+  publicTrackingTokenFor,
+  storedPublicIdempotencyKey,
+} from '@/modules/orders/domain/publicOrderKeys.js';
+import {
+  removableIngredientsOf,
   resolveRemovedIngredients,
   type RemovedIngredient,
 } from '../../domain/removedIngredients.js';
+import { normalizeItemNote } from '../../domain/itemNotes.js';
+import { packagingApplies, packagingFee, packagingUnitPrice } from '../../domain/packaging.js';
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
   consumeStockForOrder,
+  returnStockForOrder,
 } from '@/modules/inventory/infrastructure/persistence/stockLedger.js';
 import type { StockAlertNotice } from '@/modules/inventory/domain/stock.js';
 import { publishStockAlerts } from '@/modules/inventory/infrastructure/stockAlertPublisher.js';
@@ -83,6 +100,7 @@ import {
   loadProgramRow,
   lockRewardForRedemption,
   markRewardRedeemedInTx,
+  onOrderBackToKitchenInTx,
   onOrderCancelledInTx,
 } from '@/modules/loyalty/infrastructure/persistence/loyaltyLedger.js';
 import type { OrderStatusLoyalty } from '../../application/ports/OrderRepository.js';
@@ -168,8 +186,19 @@ export class PrismaOrderRepository implements OrderRepository {
     return user.businessId;
   }
 
-  async create(businessId: string, input: CreateOrderDTO): Promise<Order> {
-    return this.createWithSource(businessId, input, 'PUBLIC');
+  async create(businessId: string, input: CreateOrderDTO, idempotencyKey?: string): Promise<Order> {
+    if (!idempotencyKey) return this.createWithSource(businessId, input, 'PUBLIC');
+    // Menú público con llave: se guarda su hash y el token de seguimiento sale de la llave, así
+    // un reintento que encuentra el pedido ya guardado recibe el mismo token (publicOrderKeys).
+    return this.createWithSource(
+      businessId,
+      input,
+      'PUBLIC',
+      storedPublicIdempotencyKey(idempotencyKey),
+      undefined,
+      undefined,
+      publicTrackingTokenFor(idempotencyKey),
+    );
   }
 
   async createForRestaurant(
@@ -228,6 +257,8 @@ export class PrismaOrderRepository implements OrderRepository {
     idempotencyKey?: string,
     actorUserId?: string,
     table?: TableOrderTarget,
+    /** Menú público con llave: token de seguimiento derivado de ella (ver `create`). */
+    creatorTrackingToken?: string,
     dbRetry = 0,
   ): Promise<Order> {
     if (idempotencyKey) {
@@ -235,15 +266,24 @@ export class PrismaOrderRepository implements OrderRepository {
         where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
         include: orderInclude,
       });
-      if (existing) return await toDomain(existing);
+      if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
     }
-    let created: { id: string; createdAt: Date; loyaltyCardToken: string | null };
+    let created: {
+      id: string;
+      createdAt: Date;
+      loyaltyCardToken: string | null;
+      trackingToken: string | null;
+    };
     try {
       created = await this.prisma.$transaction(
         async (tx) => {
           const business = await tx.business.findUnique({
             where: { id: businessId },
-            select: { id: true, paymentCard: { where: { isActive: true } } },
+            select: {
+              id: true,
+              paymentCard: { where: { isActive: true } },
+              settings: { select: { packagingEnabled: true } },
+            },
           });
           if (!business) throw new OrderBusinessNotFoundError();
           if (input.paymentMethod === 'TRANSFER' && !business.paymentCard) {
@@ -260,20 +300,43 @@ export class PrismaOrderRepository implements OrderRepository {
                 now: new Date(),
               })
             : null;
-          // Por QR (comensal) espera al mesero; el mesero lo crea ya aceptado.
+          // Lo que pide un cliente (menú público o QR de mesa) espera a que el restaurante lo
+          // acepte antes de entrar a cocina; lo que captura el personal entra ya aceptado.
           const initialStatus: PrismaOrderStatus =
-            tableOrder && source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
+            source === 'PUBLIC' ? 'PENDING_APPROVAL' : 'PENDING';
+          // Menú público (link): el cliente sigue su solicitud con esta llave.
+          const trackingToken =
+            source === 'PUBLIC' && !tableOrder ? (creatorTrackingToken ?? generateToken()) : null;
+          // Desechables: solo para llevar / a domicilio y si el negocio los cobra.
+          const chargesPackaging = packagingApplies({
+            enabled: business.settings?.packagingEnabled ?? false,
+            fulfillmentType: tableOrder ? 'DINE_IN' : (input.fulfillmentType ?? 'DINE_IN'),
+            isTableOrder: Boolean(tableOrder),
+          });
+          const packagingWaived =
+            source === 'RESTAURANT' && chargesPackaging && input.packagingWaived === true;
           const productIds = input.items.map((item) => item.productId);
           const products = await tx.product.findMany({
             where: { id: { in: productIds }, businessId, isAvailable: true },
             include: {
-              category: { select: { menuId: true } },
+              category: { select: { menuId: true, packagingPrice: true } },
               optionGroups: { include: { options: true } },
               globalOptionGroups: { include: { group: { include: { options: true } } } },
               comboOptionGroups: { include: { products: { include: { product: true } } } },
               comboIncludes: { include: { product: true } },
               recipeItems: {
                 select: { ingredientId: true, ingredient: { select: { name: true } } },
+              },
+              recipeTemplates: {
+                select: {
+                  template: {
+                    select: {
+                      recipeItems: {
+                        select: { ingredientId: true, ingredient: { select: { name: true } } },
+                      },
+                    },
+                  },
+                },
               },
             },
           });
@@ -302,6 +365,8 @@ export class PrismaOrderRepository implements OrderRepository {
             discountLabel: string | null;
             options: OrderItemOptionInput[];
             removedIngredients: RemovedIngredient[];
+            notes: string | null;
+            packagingUnitPrice: number;
           }[] = [];
           for (const requested of input.items) {
             const product = productMap.get(requested.productId);
@@ -325,7 +390,7 @@ export class PrismaOrderRepository implements OrderRepository {
             if ((product.comboOptionGroups ?? []).length > 0 && !comboSelections)
               throw new OrderInvalidOptionsError(product.id);
             const removedIngredients = resolveRemovedIngredients(
-              recipeIngredientsOf(product),
+              removableIngredientsOf(product),
               requested.removedIngredientIds,
             );
             if (!removedIngredients) throw new OrderInvalidRemovedIngredientsError(product.id);
@@ -433,6 +498,13 @@ export class PrismaOrderRepository implements OrderRepository {
                 ...(comboSelections ?? []),
               ],
               removedIngredients,
+              notes: normalizeItemNote(requested.notes) ?? null,
+              packagingUnitPrice: chargesPackaging
+                ? packagingUnitPrice(
+                    product.packagingPrice?.toNumber?.(),
+                    product.category?.packagingPrice?.toNumber?.(),
+                  )
+                : 0,
             });
           }
           if (source === 'PUBLIC')
@@ -545,6 +617,9 @@ export class PrismaOrderRepository implements OrderRepository {
               subtotal: product.price,
               options: [REWARD_ITEM_OPTION],
               removedIngredients: [],
+              notes: null,
+              // El regalo no cobra desechable.
+              packagingUnitPrice: 0,
             };
           }
           const orderSubtotal = round2(subtotal + (rewardItem?.subtotal ?? 0));
@@ -619,6 +694,7 @@ export class PrismaOrderRepository implements OrderRepository {
               }
             }
           }
+          const orderPackagingFee = packagingFee(items, packagingWaived);
           const order = await tx.order.create({
             data: {
               businessId,
@@ -632,10 +708,17 @@ export class PrismaOrderRepository implements OrderRepository {
               discountAmount,
               loyaltyRewardId: loyaltyReward?.id ?? null,
               loyaltyDiscountAmount,
-              total: Math.max(0, round2(orderSubtotal - discountAmount - loyaltyDiscountAmount)),
+              total: round2(
+                Math.max(0, round2(orderSubtotal - discountAmount - loyaltyDiscountAmount)) +
+                  orderPackagingFee,
+              ),
+              packagingFee: orderPackagingFee,
+              packagingWaived,
               customerName: input.customer.name,
               customerPhone: input.customer.phone,
               idempotencyKey,
+              // Se guarda solo la huella: la llave la tiene únicamente el cliente.
+              trackingToken: trackingToken ? hashToken(trackingToken) : null,
               notes: input.notes,
               ...(deliveryQuote && input.delivery
                 ? {
@@ -665,7 +748,16 @@ export class PrismaOrderRepository implements OrderRepository {
                       : {}),
                   }
                 : {}),
-              statusHistory: { create: { status: initialStatus } },
+              // Tomado sin internet en el panel: queda con la hora en que se tomó.
+              ...(source === 'RESTAURANT' && input.placedAt ? { createdAt: input.placedAt } : {}),
+              statusHistory: {
+                create: {
+                  status: initialStatus,
+                  ...(source === 'RESTAURANT' && input.placedAt
+                    ? { createdAt: input.placedAt }
+                    : {}),
+                },
+              },
             },
           });
           if (appliedDiscountId) {
@@ -695,7 +787,7 @@ export class PrismaOrderRepository implements OrderRepository {
               loyaltyCardToken = row.publicToken;
             }
           }
-          return { id: order.id, createdAt: order.createdAt, loyaltyCardToken };
+          return { id: order.id, createdAt: order.createdAt, loyaltyCardToken, trackingToken };
         },
         { timeout: 15_000 },
       );
@@ -712,7 +804,7 @@ export class PrismaOrderRepository implements OrderRepository {
           where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
           include: orderInclude,
         });
-        if (existing) return await toDomain(existing);
+        if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
       }
       // Falla pasajera de la base de datos (choque, conexión caída): se repite el pedido
       // completo. Solo con llave: si el primer intento sí se guardó, la llave lo devuelve
@@ -726,6 +818,7 @@ export class PrismaOrderRepository implements OrderRepository {
           idempotencyKey,
           actorUserId,
           table,
+          creatorTrackingToken,
           dbRetry + 1,
         );
       }
@@ -750,10 +843,56 @@ export class PrismaOrderRepository implements OrderRepository {
       include: orderInclude,
     });
     if (!order) throw new Error('Created order could not be loaded');
-    const domain = await toDomain(order);
-    const mapped = created.loyaltyCardToken
-      ? Order.create({ ...domain.toJSON(), loyaltyCardToken: created.loyaltyCardToken })
-      : domain;
+    return this.withCreatorDetails(await toDomain(order), businessId, {
+      loyaltyCardToken: created.loyaltyCardToken,
+      trackingToken: created.trackingToken,
+    });
+  }
+
+  /**
+   * Un reintento con la misma llave encontró el pedido ya guardado. Del restaurante o de una
+   * mesa se devuelve tal cual; del menú público, con lo que recibió quien lo envió la primera
+   * vez: el token de seguimiento (derivado de la llave), la llave de su tarjeta de lealtad si
+   * nació con este pedido y los datos de transferencia.
+   */
+  private async replayCreated(
+    existing: Prisma.OrderGetPayload<{ include: typeof orderInclude }>,
+    businessId: string,
+    creatorTrackingToken?: string,
+  ): Promise<Order> {
+    const domain = await toDomain(existing);
+    if (!creatorTrackingToken) return domain;
+    let loyaltyCardToken: string | null = null;
+    if (existing.customerId) {
+      const card = await this.prisma.loyaltyCard.findUnique({
+        where: { businessId_customerId: { businessId, customerId: existing.customerId } },
+        select: { publicToken: true, createdAt: true },
+      });
+      // Solo si la tarjeta se creó junto con el pedido (cliente nuevo), como en la 1ª respuesta.
+      const bornWithOrder =
+        card && Math.abs(card.createdAt.getTime() - existing.createdAt.getTime()) <= 60_000;
+      if (card && bornWithOrder) loyaltyCardToken = card.publicToken;
+    }
+    return this.withCreatorDetails(domain, businessId, {
+      loyaltyCardToken,
+      trackingToken: creatorTrackingToken,
+    });
+  }
+
+  /** Llaves que solo recibe quien envió el pedido, en esta respuesta y nunca después. */
+  private async withCreatorDetails(
+    domain: Order,
+    businessId: string,
+    created: { loyaltyCardToken: string | null; trackingToken: string | null },
+  ): Promise<Order> {
+    const mapped =
+      created.loyaltyCardToken || created.trackingToken
+        ? Order.create({
+            ...domain.toJSON(),
+            ...(created.loyaltyCardToken ? { loyaltyCardToken: created.loyaltyCardToken } : {}),
+            ...(created.trackingToken ? { trackingToken: created.trackingToken } : {}),
+          })
+        : domain;
     if (mapped.toJSON().paymentMethod === 'TRANSFER') {
       const card = await this.prisma.restaurantPaymentCard.findUnique({
         where: { businessId },
@@ -776,7 +915,7 @@ export class PrismaOrderRepository implements OrderRepository {
     return mapped;
   }
 
-  async handOver(ownerUserId: string, orderId: string): Promise<Order | null> {
+  async handOver(ownerUserId: string, orderId: string, handedOverAt?: Date): Promise<Order | null> {
     const scope = { id: orderId, business: { users: { some: { id: ownerUserId } } } };
     const existing = await this.prisma.order.findFirst({
       where: scope,
@@ -787,7 +926,7 @@ export class PrismaOrderRepository implements OrderRepository {
       // A domicilio sale del tablero con el flujo del repartidor (En camino / Entregado).
       if (existing.status !== 'READY' || existing.fulfillmentType === 'DELIVERY')
         throw new OrderNotHandOverableError(existing.status);
-      const now = new Date();
+      const now = handedOverAt ?? new Date();
       const changed = await this.prisma.order.updateMany({
         where: { ...scope, status: 'READY', handedOverAt: null },
         data: { handedOverAt: now, handedOverByUserId: ownerUserId },
@@ -821,10 +960,8 @@ export class PrismaOrderRepository implements OrderRepository {
     return row ? await toDomain(row) : null;
   }
 
-  async list(
-    ownerUserId: string,
-    input: ListOrdersDTO,
-  ): Promise<{ orders: Order[]; total: number; entries?: OrderListEntry[] }> {
+  /** Filtros de la lista (negocio, periodo, estado y búsqueda), con el acceso ya validado. */
+  private async listWhere(ownerUserId: string, input: Omit<ListOrdersDTO, 'page' | 'limit'>) {
     const user = await this.prisma.user.findUnique({
       where: { id: ownerUserId },
       select: {
@@ -876,11 +1013,13 @@ export class PrismaOrderRepository implements OrderRepository {
       businessId: input.businessId,
       business: { users: { some: { id: ownerUserId } } },
       ...(periodRange ? { createdAt: { gte: periodRange.start, lt: periodRange.end } } : {}),
-      ...(input.kitchen
-        ? { AND: [{ OR: kitchenActiveFilter }] }
-        : input.status
-          ? { status: input.status }
-          : {}),
+      ...(input.requests
+        ? requestsFilter[input.requests]
+        : input.kitchen
+          ? { AND: [{ OR: kitchenActiveFilter }] }
+          : input.status
+            ? { status: input.status }
+            : {}),
       ...(input.tableSessionId ? { tableSessionId: input.tableSessionId } : {}),
       ...(search
         ? {
@@ -902,8 +1041,41 @@ export class PrismaOrderRepository implements OrderRepository {
           }
         : {}),
     } satisfies Prisma.OrderWhereInput;
+    return where;
+  }
+
+  async statusCounts(ownerUserId: string, input: OrderStatusCountsDTO) {
+    const where = await this.listWhere(ownerUserId, input);
+    const count = async (status: OrderStatus | undefined) => {
+      const scoped = status ? { ...where, status } : where;
+      if (!input.groupTables || !isGroupableStatus(status))
+        return this.prisma.order.count({ where: scoped });
+      // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
+      const [sessions, loose] = await Promise.all([
+        this.prisma.order.groupBy({
+          by: ['tableSessionId'],
+          where: { ...scoped, tableSessionId: { not: null } },
+        }),
+        this.prisma.order.count({ where: { ...scoped, tableSessionId: null } }),
+      ]);
+      return sessions.length + loose;
+    };
+    const entries = await Promise.all(
+      [...ORDER_STATUS_VALUES, undefined].map(
+        async (status) => [status ?? 'ALL', await count(status)] as const,
+      ),
+    );
+    return Object.fromEntries(entries) as Record<OrderStatus | 'ALL', number>;
+  }
+
+  async list(
+    ownerUserId: string,
+    input: ListOrdersDTO,
+  ): Promise<{ orders: Order[]; total: number; entries?: OrderListEntry[] }> {
+    const where = await this.listWhere(ownerUserId, input);
     if (
       !input.kitchen &&
+      !input.requests &&
       input.groupTables &&
       !input.tableSessionId &&
       isGroupableStatus(input.status)
@@ -914,7 +1086,9 @@ export class PrismaOrderRepository implements OrderRepository {
         where,
         // Cocina trabaja en orden de llegada: si hay más pedidos que el límite, primero los
         // más antiguos (nunca se pierden de vista los que llevan más tiempo esperando).
-        orderBy: { createdAt: input.kitchen ? 'asc' : 'desc' },
+        orderBy: input.requests
+          ? requestsOrder[input.requests]
+          : { createdAt: input.kitchen ? 'asc' : 'desc' },
         skip: (input.page - 1) * input.limit,
         take: input.limit,
         include: orderInclude,
@@ -1070,15 +1244,40 @@ export class PrismaOrderRepository implements OrderRepository {
           throw new OrderTableFulfillmentLockedError();
 
         const productIds = input.items.map((item) => item.productId);
+        const packagingSettings = tx.businessSettings?.findUnique
+          ? await tx.businessSettings.findUnique({
+              where: { businessId: existing.businessId },
+              select: { packagingEnabled: true },
+            })
+          : null;
+        const nextFulfillment = input.fulfillmentType ?? existing.fulfillmentType;
+        const chargesPackaging = packagingApplies({
+          enabled: packagingSettings?.packagingEnabled ?? false,
+          fulfillmentType: nextFulfillment,
+          isTableOrder: Boolean(existing.tableId),
+        });
+        const packagingWaived =
+          chargesPackaging && (input.packagingWaived ?? existing.packagingWaived ?? false);
         const products = await tx.product.findMany({
           where: { id: { in: productIds }, businessId: existing.businessId, isAvailable: true },
           include: {
-            category: { select: { menuId: true } },
+            category: { select: { menuId: true, packagingPrice: true } },
             optionGroups: { include: { options: true } },
             globalOptionGroups: { include: { group: { include: { options: true } } } },
             comboOptionGroups: { include: { products: { include: { product: true } } } },
             comboIncludes: { include: { product: true } },
             recipeItems: { select: { ingredientId: true, ingredient: { select: { name: true } } } },
+            recipeTemplates: {
+              select: {
+                template: {
+                  select: {
+                    recipeItems: {
+                      select: { ingredientId: true, ingredient: { select: { name: true } } },
+                    },
+                  },
+                },
+              },
+            },
           },
         });
         const discounts = tx.discount?.findMany
@@ -1126,6 +1325,9 @@ export class PrismaOrderRepository implements OrderRepository {
           options: OrderItemOptionInput[];
           /** undefined: renglón existente que conserva los ingredientes que ya se quitaron. */
           removedIngredients: RemovedIngredient[] | undefined;
+          /** undefined: renglón existente que conserva su comentario. */
+          notes: string | null | undefined;
+          packagingUnitPrice: number;
         }> = [];
 
         for (const requested of input.items) {
@@ -1165,7 +1367,7 @@ export class PrismaOrderRepository implements OrderRepository {
           const removedIngredients = preservePreviousRemovals
             ? undefined
             : resolveRemovedIngredients(
-                recipeIngredientsOf(product),
+                removableIngredientsOf(product),
                 requested.removedIngredientIds,
               );
           if (removedIngredients === null)
@@ -1295,6 +1497,13 @@ export class PrismaOrderRepository implements OrderRepository {
                   ...(comboSelections ?? []),
                 ],
             removedIngredients,
+            notes: normalizeItemNote(requested.notes),
+            packagingUnitPrice: chargesPackaging
+              ? packagingUnitPrice(
+                  product.packagingPrice?.toNumber?.(),
+                  product.category?.packagingPrice?.toNumber?.(),
+                )
+              : 0,
           });
         }
 
@@ -1324,7 +1533,11 @@ export class PrismaOrderRepository implements OrderRepository {
               },
             )
           : 0;
-        const total = Math.max(0, round2(subtotal - discountAmount - loyaltyDiscountAmount));
+        const orderPackagingFee = packagingFee(builtItems, packagingWaived);
+        const total = round2(
+          Math.max(0, round2(subtotal - discountAmount - loyaltyDiscountAmount)) +
+            orderPackagingFee,
+        );
         const before = {
           customerName: existing.customerName,
           customerPhone: existing.customerPhone,
@@ -1350,6 +1563,7 @@ export class PrismaOrderRepository implements OrderRepository {
           subtotal: existing.subtotal.toNumber(),
           discountAmount: existing.discountAmount.toNumber(),
           loyaltyDiscountAmount: existing.loyaltyDiscountAmount.toNumber(),
+          packagingFee: existing.packagingFee?.toNumber?.() ?? 0,
           total: existing.total.toNumber(),
         };
         const after = {
@@ -1377,6 +1591,7 @@ export class PrismaOrderRepository implements OrderRepository {
           subtotal,
           discountAmount,
           loyaltyDiscountAmount,
+          packagingFee: orderPackagingFee,
           total,
         };
         const changed = await tx.order.updateMany({
@@ -1397,6 +1612,8 @@ export class PrismaOrderRepository implements OrderRepository {
             subtotal,
             discountAmount,
             loyaltyDiscountAmount,
+            packagingFee: orderPackagingFee,
+            packagingWaived,
             total,
             version: { increment: 1 },
           },
@@ -1427,9 +1644,13 @@ export class PrismaOrderRepository implements OrderRepository {
             discountLabel: item.discountLabel,
             quantity: item.quantity,
             subtotal: item.subtotal,
+            packagingUnitPrice: item.packagingUnitPrice,
           };
           if (item.id) {
-            await tx.orderItem.update({ where: { id: item.id }, data });
+            await tx.orderItem.update({
+              where: { id: item.id },
+              data: { ...data, ...(item.notes !== undefined ? { notes: item.notes } : {}) },
+            });
             await tx.orderItemOption.deleteMany({ where: { orderItemId: item.id } });
             await tx.orderItemOption.createMany({
               data: item.options.map((option) => ({ orderItemId: item.id!, ...option })),
@@ -1448,6 +1669,7 @@ export class PrismaOrderRepository implements OrderRepository {
               data: {
                 orderId,
                 ...data,
+                notes: item.notes ?? null,
                 options: { create: item.options },
                 removedIngredients: { create: item.removedIngredients ?? [] },
               },
@@ -1488,8 +1710,11 @@ export class PrismaOrderRepository implements OrderRepository {
     // Entrando → Preparando, el movimiento más frecuente de cocina: una sola sentencia
     // atómica. Si no aplica (otro negocio, ya se movió, se canceló…), sigue la ruta completa,
     // que da el error exacto.
+    // Un cambio hecho sin internet lleva su propia hora: va por la ruta completa.
     const fastUpdate =
-      status === 'PREPARING' ? await this.startPreparing(ownerUserId, orderId, timings) : null;
+      status === 'PREPARING' && !options.changedAt
+        ? await this.startPreparing(ownerUserId, orderId, timings)
+        : null;
     const update =
       fastUpdate ??
       (await this.prisma.$transaction(async (tx) => {
@@ -1506,6 +1731,7 @@ export class PrismaOrderRepository implements OrderRepository {
             total: true,
             tableId: true,
             tableSessionId: true,
+            handedOverAt: true,
             delivery: { select: { id: true, status: true } },
             _count: { select: { statusHistory: true } },
             statusHistory: {
@@ -1528,19 +1754,21 @@ export class PrismaOrderRepository implements OrderRepository {
           if (!open.length) throw new OrderTableSessionClosedError();
         }
         if (
-          !isStatusChangeAllowed(
-            existing.status,
-            status,
-            existing.fulfillmentType === 'DELIVERY',
-            existing.delivery?.status ?? null,
-            cancellingTableOrder,
-          )
+          !isStatusChangeAllowed(existing.status, status, {
+            isDeliveryOrder: existing.fulfillmentType === 'DELIVERY',
+            deliveryStatus: existing.delivery?.status ?? null,
+            inOpenTableSession: cancellingTableOrder,
+            handedOver: existing.handedOverAt !== null,
+          })
         )
           throw new OrderInvalidStatusTransitionError(existing.status, status);
 
         const databaseStatus = status as PrismaOrderStatus;
         const previousStatusAt = existing.statusHistory[0]?.createdAt.getTime() ?? 0;
-        const updatedAt = new Date(Math.max(Date.now(), previousStatusAt + 1));
+        // Sin internet: la hora en que se hizo el cambio, pero siempre después del anterior.
+        const updatedAt = new Date(
+          Math.max(options.changedAt?.getTime() ?? Date.now(), previousStatusAt + 1),
+        );
         const updateStartedAt = performance.now();
         const changed = await tx.order.updateMany({
           where: {
@@ -1548,6 +1776,8 @@ export class PrismaOrderRepository implements OrderRepository {
             status: existing.status,
             // Si otra persona lo movió a otra cuenta justo antes, no se cancela a ciegas.
             tableSessionId: existing.tableSessionId,
+            // Regresar de Listo: solo si nadie lo entregó al cliente mientras tanto.
+            ...(existing.status === 'READY' ? { handedOverAt: null } : {}),
             business: { users: { some: { id: ownerUserId } } },
           },
           data:
@@ -1598,6 +1828,18 @@ export class PrismaOrderRepository implements OrderRepository {
         // Ingredients are deducted when the order is READY, in the same transaction
         // as the status change so both succeed or fail together.
         if (status === 'READY') stockNotices = await consumeStockForOrder(tx, orderId);
+        // Cocina lo regresó de Listo a Preparando: vuelve lo que se descontó y se anula el sello
+        // que se dio al terminarlo. Al volver a Listo se descuenta y se sella otra vez.
+        const leavingReady = existing.status === 'READY' && status === 'PREPARING';
+        if (leavingReady) {
+          stockNotices = await returnStockForOrder(tx, orderId);
+          await onOrderBackToKitchenInTx(tx, {
+            businessId: existing.businessId,
+            orderId,
+            userId: ownerUserId,
+            now: updatedAt,
+          });
+        }
 
         // Tarjeta de lealtad, en la MISMA transacción:
         // - Cancelar devuelve el premio canjeado y anula un sello vigente.
@@ -1806,6 +2048,7 @@ export class PrismaOrderRepository implements OrderRepository {
           data: { status: 'REJECTED', rejectedAt: now, rejectedReason: reason, updatedAt: now },
         });
         if (changed.count !== 1) continue;
+        await releaseRequestBenefitsInTx(tx, { businessId, orderId: order.id, userId: null, now });
         await tx.orderStatusHistory.create({
           data: { orderId: order.id, status: 'REJECTED', createdAt: now },
         });
@@ -1879,9 +2122,58 @@ export class PrismaOrderRepository implements OrderRepository {
     return this.decideTableOrder(ownerUserId, orderId, { kind: 'reject', reason });
   }
 
+  async findTracking(token: string, now = new Date()): Promise<OrderTrackingRecord | null> {
+    const row = await this.prisma.order.findUnique({
+      where: { trackingToken: hashToken(token) },
+      select: {
+        orderNumber: true,
+        status: true,
+        fulfillmentType: true,
+        createdAt: true,
+        approvedAt: true,
+        rejectedAt: true,
+        rejectedReason: true,
+        cancelledAt: true,
+        cancelledReason: true,
+        feedback: { select: { rating: true } },
+        business: { select: { name: true, googleReviewLink: { select: { qrCode: true } } } },
+      },
+    });
+    if (!row) return null;
+    const status = row.status as OrderStatus;
+    const state = trackingStateOf(status);
+    return {
+      orderNumber: row.orderNumber,
+      state,
+      status,
+      fulfillmentType: row.fulfillmentType,
+      businessName: row.business.name,
+      createdAt: row.createdAt,
+      decidedAt: row.approvedAt ?? row.rejectedAt ?? null,
+      reason:
+        state === 'REJECTED'
+          ? row.rejectedReason
+          : state === 'CANCELLED'
+            ? row.cancelledReason
+            : null,
+      feedback: row.feedback ? { rating: row.feedback.rating } : null,
+      canRate: canRateOrder(
+        {
+          status: row.status,
+          fulfillmentType: row.fulfillmentType,
+          createdAt: row.createdAt,
+          hasFeedback: row.feedback !== null,
+        },
+        now,
+      ),
+      googleReviewQrCode: row.business.googleReviewLink?.qrCode ?? null,
+    };
+  }
+
   /**
-   * Aceptar o rechazar un pedido por QR de mesa. Cambio condicionado a PENDING_APPROVAL: si
-   * dos personas responden a la vez, solo una gana y la otra recibe 409.
+   * Aceptar o rechazar una solicitud de cliente (menú público o QR de mesa). Cambio
+   * condicionado a PENDING_APPROVAL: si dos personas responden a la vez, solo una gana y la
+   * otra recibe 409 (también si la misma persona pulsa dos veces).
    */
   private async decideTableOrder(
     ownerUserId: string,
@@ -1922,6 +2214,14 @@ export class PrismaOrderRepository implements OrderRepository {
               },
       });
       if (changed.count !== 1) throw new OrderInvalidStatusTransitionError(existing.status, to);
+      // Rechazado: el cliente recupera su premio de lealtad y su descuento.
+      if (decision.kind === 'reject')
+        await releaseRequestBenefitsInTx(tx, {
+          businessId: existing.businessId,
+          orderId,
+          userId: ownerUserId,
+          now: updatedAt,
+        });
       // Aceptar un pedido del QR implica que el personal vio la mesa: quita "verificar".
       if (decision.kind === 'approve' && existing.tableSessionId)
         await tx.tableSession.updateMany({
@@ -1944,6 +2244,21 @@ export class PrismaOrderRepository implements OrderRepository {
     if (update) publishStatusUpdate(update);
     return update;
   }
+}
+
+/**
+ * Solicitud rechazada (por el personal o al cerrar): el cliente no pierde lo que usó en ella.
+ * Su premio de lealtad vuelve a estar disponible y su descuento personal vuelve a su cartera.
+ */
+async function releaseRequestBenefitsInTx(
+  tx: Prisma.TransactionClient,
+  input: { businessId: string; orderId: string; userId: string | null; now: Date },
+) {
+  await onOrderCancelledInTx(tx, input);
+  await tx.customerDiscount.updateMany({
+    where: { businessId: input.businessId, usedOrderId: input.orderId, status: 'USED' },
+    data: { status: 'AVAILABLE', usedAt: null, usedOrderId: null },
+  });
 }
 
 /** Aviso en vivo a la comanda. Igual que updateStatus: nunca cambia el resultado ya guardado. */
@@ -1972,16 +2287,6 @@ type OrderItemOptionInput = {
   productOptionId?: string | null;
   globalOptionId?: string | null;
 };
-
-/** Receta propia del producto (sin la de sus extras): lo único que se puede quitar. */
-function recipeIngredientsOf(product: {
-  recipeItems?: { ingredientId: string; ingredient: { name: string } }[];
-}) {
-  return (product.recipeItems ?? []).map((line) => ({
-    ingredientId: line.ingredientId,
-    name: line.ingredient.name,
-  }));
-}
 
 function globalOptionIdsOf(product: {
   globalOptionGroups?: { group: { options: { id: string }[] } }[];
@@ -2023,19 +2328,39 @@ function statusLoyalty(
   return { mode: 'AUTO', stamped, eligible: false };
 }
 
-/**
- * Reglas extra de pedidos a domicilio (los demás pedidos no cambian):
- * - "Lista" todavía no es final: se puede cancelar mientras no vaya en camino.
- * - "En camino" solo se cancela si la entrega falló (el dueño decide qué hacer).
- * - Con la entrega en manos del repartidor (PICKED_UP) no se puede cancelar.
- */
 /** Estados donde la comanda junta las rondas de una mesa; en el historial van sueltos. */
+const ORDER_STATUS_VALUES: readonly OrderStatus[] = [
+  'PENDING',
+  'PREPARING',
+  'READY',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'CANCELLED',
+  'PENDING_APPROVAL',
+  'REJECTED',
+];
+
 const GROUPABLE_STATUSES: readonly OrderStatus[] = [
   'PENDING_APPROVAL',
   'PENDING',
   'PREPARING',
   'READY',
 ];
+/**
+ * Bandeja de solicitudes de clientes. Por aceptar: de la más antigua a la más reciente (nadie
+ * se queda esperando al fondo). Respondidas: la decisión más reciente primero. Aceptadas son
+ * las que pidió un cliente y el restaurante aceptó (lo capturado por el personal no cuenta).
+ */
+const requestsFilter = {
+  pending: { status: 'PENDING_APPROVAL' },
+  approved: { source: 'PUBLIC', approvedAt: { not: null } },
+  rejected: { status: 'REJECTED' },
+} satisfies Record<NonNullable<ListOrdersDTO['requests']>, Prisma.OrderWhereInput>;
+const requestsOrder = {
+  pending: [{ createdAt: 'asc' }, { id: 'asc' }],
+  approved: [{ approvedAt: 'desc' }, { id: 'desc' }],
+  rejected: [{ rejectedAt: 'desc' }, { id: 'desc' }],
+} satisfies Record<NonNullable<ListOrdersDTO['requests']>, Prisma.OrderOrderByWithRelationInput[]>;
 /** Tablero de cocina: lo que aún requiere trabajo o entrega (READY sin entregar). */
 const kitchenActiveFilter: Prisma.OrderWhereInput[] = [
   { status: { in: ['PENDING', 'PREPARING'] } },
@@ -2045,38 +2370,6 @@ const kitchenActiveFilter: Prisma.OrderWhereInput[] = [
 function isGroupableStatus(status: OrderStatus | undefined): boolean {
   return status === undefined || GROUPABLE_STATUSES.includes(status);
 }
-
-function isStatusChangeAllowed(
-  from: OrderStatus,
-  to: OrderStatus,
-  isDeliveryOrder: boolean,
-  deliveryStatus: string | null,
-  inOpenTableSession = false,
-): boolean {
-  if (to === 'CANCELLED' && deliveryStatus === 'PICKED_UP') return false;
-  if (allowedTransitions[from].includes(to)) return true;
-  // Cuenta de mesa abierta: el mesero puede quitar un pedido ya servido ("Listo") antes de
-  // cobrar (se equivocaron de platillo, el cliente no lo quiso…). Queda registrado quién.
-  if (inOpenTableSession && to === 'CANCELLED' && from === 'READY') return true;
-  if (!isDeliveryOrder || to !== 'CANCELLED') return false;
-  if (from === 'READY') return true;
-  if (from === 'OUT_FOR_DELIVERY') return deliveryStatus === 'FAILED';
-  return false;
-}
-
-const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
-  PENDING: ['PREPARING', 'CANCELLED'],
-  PREPARING: ['READY', 'CANCELLED'],
-  READY: [],
-  // Estados de entrega a domicilio: solo los mueve el flujo de entregas, nunca este endpoint.
-  OUT_FOR_DELIVERY: [],
-  DELIVERED: [],
-  CANCELLED: [],
-  // Pedidos por QR de mesa: solo salen de aquí con "Aceptar" o "Rechazar" (approve/reject),
-  // nunca con este endpoint, para registrar quién lo decidió.
-  PENDING_APPROVAL: [],
-  REJECTED: [],
-};
 
 async function toDomain(
   row: Prisma.OrderGetPayload<{ include: typeof orderInclude }>,
@@ -2122,12 +2415,16 @@ async function toDomain(
         ingredientId: removed.ingredientId,
         name: removed.name,
       })),
+      notes: item.notes ?? null,
+      packagingUnitPrice: item.packagingUnitPrice?.toNumber?.() ?? 0,
     })),
     statusHistory: row.statusHistory.map((entry) => ({
       status: entry.status as OrderStatus,
       createdAt: entry.createdAt,
     })),
     deliveryFee: row.deliveryFee?.toNumber?.() ?? 0,
+    packagingFee: row.packagingFee?.toNumber?.() ?? 0,
+    packagingWaived: row.packagingWaived ?? false,
     delivery:
       row.fulfillmentType === 'DELIVERY' && row.deliveryLatitude && row.deliveryLongitude
         ? {

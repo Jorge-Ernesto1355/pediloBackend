@@ -7,6 +7,8 @@ export interface SalesDashboard {
   ordersCount: number;
   historicalSales: number;
   historicalOrderCount: number;
+  /** Desechables cobrados en el periodo; ya forman parte de total. */
+  packagingFees: number;
 }
 
 export class GetSalesDashboard {
@@ -22,6 +24,7 @@ export class GetSalesDashboard {
       ordersCount: aggregation.current.orderCount,
       historicalSales: roundMoney(aggregation.historical.total),
       historicalOrderCount: aggregation.historical.orderCount,
+      packagingFees: roundMoney(aggregation.current.packagingFees ?? 0),
     };
   }
 }

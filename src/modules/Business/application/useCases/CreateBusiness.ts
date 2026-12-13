@@ -1,8 +1,11 @@
 import { Business } from '../../domain/Entities/Business.js';
+import { businessImagePublicId } from '@/shared/images/cloudinary-paths.js';
 import {
     BusinessAlreadyExistsError,
+    InvalidBusinessSlugError,
     UserAlreadyHasBusinessError,
 } from '../../domain/errors/BusinessErrors.js';
+import { isValidBusinessSlug, slugifyBusinessName } from '../../domain/businessSlug.js';
 import { BusinessRepository } from '../../domain/ports/BusinessRepository.js';
 import { isReservedBusinessSlug } from '../../domain/reservedSlugs.js';
 import { CreateBusinessDTO } from '../dto/BusinessDTO.js';
@@ -18,9 +21,12 @@ export class CreateBusiness {
         if (await this.businessRepository.getByUserId(ownerUserId))
             throw new UserAlreadyHasBusinessError();
 
-        const slug = dto.slug ?? slugify(dto.name);
-        // Un slug reservado (rutas del repartidor) se trata como ocupado.
-        if (isReservedBusinessSlug(slug) || (await this.businessRepository.getBySlug(slug)))
+        const slug = dto.slug ?? slugifyBusinessName(dto.name);
+        // Aunque la ruta HTTP ya lo valida, este caso de uso no confía en quien lo llame: un
+        // nombre como "!!!!!" daría un slug vacío.
+        if (!isValidBusinessSlug(slug)) throw new InvalidBusinessSlugError();
+        // Reservado (rutas de Pedilo) u ocupado (actual o anterior de otro negocio).
+        if (isReservedBusinessSlug(slug) || (await this.businessRepository.isSlugTaken(slug)))
             throw new BusinessAlreadyExistsError();
 
         const business = await this.businessRepository.create({
@@ -53,20 +59,10 @@ export class CreateBusiness {
         if (!source) return [];
         const image = await this.imageStorage.upload(
             source,
-            `businesses/${id}/${type.toLowerCase()}`,
+            businessImagePublicId(id, type === 'LOGO' ? 'logo' : 'cover'),
             type,
         );
         await this.businessRepository.saveImage(id, { ...image, type });
         return [image.publicId];
     }
-}
-
-function slugify(value: string): string {
-    return value
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
 }

@@ -10,6 +10,7 @@ function repository(overrides: Partial<Record<keyof BusinessRepository, unknown>
   return {
     getByUserId: vi.fn().mockResolvedValue(null),
     getBySlug: vi.fn().mockResolvedValue(null),
+    isSlugTaken: vi.fn().mockResolvedValue(false),
     create: vi.fn(),
     update: vi.fn(),
     getImages: vi.fn().mockResolvedValue([]),

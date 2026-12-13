@@ -12,13 +12,26 @@ export class PublicBusinessController {
 
   getCatalog = async (request: Request, response: Response) => {
     const parsed = businessSlugSchema.safeParse(request.params);
-    if (!parsed.success) return response.status(400).json({ error: parsed.error.flatten() });
+    if (!parsed.success)
+      // Una URL que no puede ser de ningún negocio es "no existe", como cualquier otra.
+      return response
+        .status(404)
+        .json({ error: { code: 'PUBLIC_BUSINESS_NOT_FOUND', message: 'Business not found' } });
 
     try {
       const catalog = await this.getCatalogUseCase.execute(parsed.data.slug);
       if (!catalog) {
         return response.status(404).json({
           error: { code: 'PUBLIC_BUSINESS_NOT_FOUND', message: 'Business not found' },
+        });
+      }
+      // Se abrió con una URL anterior: la mantiene apartada otro mes para este negocio.
+      if (catalog.business.slug !== parsed.data.slug) {
+        await this.getCatalogUseCase.recordPreviousSlugVisit(parsed.data.slug).catch((error) => {
+          console.error(
+            'previous_slug_visit_record_failed',
+            error instanceof Error ? error.name : 'UnknownError',
+          );
         });
       }
       try {
@@ -66,7 +79,11 @@ export class PublicBusinessController {
 
   getDiscounts = async (request: Request, response: Response) => {
     const parsed = businessSlugSchema.safeParse(request.params);
-    if (!parsed.success) return response.status(400).json({ error: parsed.error.flatten() });
+    if (!parsed.success)
+      // Una URL que no puede ser de ningún negocio es "no existe", como cualquier otra.
+      return response
+        .status(404)
+        .json({ error: { code: 'PUBLIC_BUSINESS_NOT_FOUND', message: 'Business not found' } });
     try {
       const discounts = await this.getCatalogUseCase.executeDiscounts(parsed.data.slug);
       if (!discounts)

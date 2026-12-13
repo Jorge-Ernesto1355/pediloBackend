@@ -36,8 +36,21 @@ inventoryRouter.get(
   requireAuth,
   controller.listMovements,
 );
+inventoryRouter.get(`${base}/recipes/products`, requireAuth, controller.getProductRecipes);
 inventoryRouter.get(`${base}/recipes/:kind/:targetId`, requireAuth, controller.getRecipe);
 inventoryRouter.put(`${base}/recipes/:kind/:targetId`, requireAuth, controller.setRecipe);
+inventoryRouter.get(`${base}/recipe-templates`, requireAuth, controller.listRecipeTemplates);
+inventoryRouter.post(`${base}/recipe-templates`, requireAuth, controller.createRecipeTemplate);
+inventoryRouter.patch(
+  `${base}/recipe-templates/:templateId`,
+  requireAuth,
+  controller.updateRecipeTemplate,
+);
+inventoryRouter.delete(
+  `${base}/recipe-templates/:templateId`,
+  requireAuth,
+  controller.deleteRecipeTemplate,
+);
 inventoryRouter.get(`${base}/settings`, requireAuth, controller.getSettings);
 inventoryRouter.patch(`${base}/settings`, requireAuth, controller.updateSettings);
 inventoryRouter.get(`${base}/alerts`, requireAuth, controller.listAlerts);

@@ -74,6 +74,7 @@ function toBusinessSettings(row: {
   whatsapp: string | null;
   address: string | null;
   timezone: string;
+  packagingEnabled: boolean;
   createdAt: Date;
   updatedAt: Date;
 }): BusinessSettings {

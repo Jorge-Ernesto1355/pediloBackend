@@ -32,6 +32,9 @@ export class AuthMiddleware {
       }
 
       request.user = toAuthenticatedUser(user);
+      // Authenticated responses carry per-user data: never let a CDN, proxy or shared browser
+      // cache keep them. Handlers may still override this explicitly.
+      response.setHeader('Cache-Control', 'private, no-store');
       next();
     } catch (error) {
       recordAuthTiming();

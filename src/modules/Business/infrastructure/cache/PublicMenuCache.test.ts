@@ -85,6 +85,7 @@ describe('CachedPublicBusinessRepository discounts', () => {
       getActiveDiscountsForCatalog: vi.fn().mockResolvedValue([]),
       getSlugByQrCodeToken: vi.fn(),
       getSlugByOwnerId: vi.fn(),
+      markPreviousSlugVisited: vi.fn(),
     } satisfies PublicBusinessRepository;
 
     await new CachedPublicBusinessRepository(source).getActiveDiscountsBySlug('tacos');

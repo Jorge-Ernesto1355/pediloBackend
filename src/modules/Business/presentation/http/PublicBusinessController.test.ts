@@ -12,6 +12,7 @@ describe('PublicBusinessController catalog visit recording', () => {
       execute: vi.fn().mockResolvedValue(result),
       executeSlugByQrCodeToken: vi.fn(),
       executeForOwner: vi.fn(),
+      recordPreviousSlugVisit: vi.fn().mockResolvedValue(undefined),
     };
     const recordVisit = { execute: vi.fn().mockResolvedValue(true) };
     const controller = new PublicBusinessController(
@@ -101,5 +102,40 @@ describe('PublicBusinessController catalog visit recording', () => {
     await controller.getOwnerOrderCatalog(request, response);
 
     expect(response.status).toHaveBeenCalledWith(404);
+  });
+
+  it('abre el menú aunque la URL venga con mayúsculas', async () => {
+    const { controller, getCatalog, response, request } = setup(catalog);
+    request.params = { slug: 'Tacos' };
+    await controller.getCatalog(request, response);
+    expect(getCatalog.execute).toHaveBeenCalledWith('tacos');
+  });
+
+  it('abrir el menú con una URL anterior la mantiene apartada otro mes', async () => {
+    const { controller, getCatalog, response, request } = setup(catalog);
+    request.params = { slug: 'tacos-viejo' };
+    await controller.getCatalog(request, response);
+    expect(getCatalog.recordPreviousSlugVisit).toHaveBeenCalledWith('tacos-viejo');
+    expect(response.json).toHaveBeenCalledWith(catalog);
+  });
+
+  it('con la URL actual no toca las anteriores, y un fallo al registrar no rompe el menú', async () => {
+    const { controller, getCatalog, response, request } = setup(catalog);
+    await controller.getCatalog(request, response);
+    expect(getCatalog.recordPreviousSlugVisit).not.toHaveBeenCalled();
+
+    getCatalog.recordPreviousSlugVisit.mockRejectedValue(new Error('db down'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    request.params = { slug: 'tacos-viejo' };
+    await controller.getCatalog(request, response);
+    expect(response.json).toHaveBeenLastCalledWith(catalog);
+  });
+
+  it('una URL que no puede ser de ningún negocio responde 404 sin consultar', async () => {
+    const { controller, getCatalog, response, request } = setup(catalog);
+    request.params = { slug: "x' OR 1=1 --" };
+    await controller.getCatalog(request, response);
+    expect(response.status).toHaveBeenCalledWith(404);
+    expect(getCatalog.execute).not.toHaveBeenCalled();
   });
 });

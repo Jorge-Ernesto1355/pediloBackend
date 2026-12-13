@@ -26,6 +26,26 @@ export class BusinessAlreadyExistsError extends BusinessError {
   }
 }
 
+/** La URL no cumple la forma (minúsculas, números y guiones; 5 a 40 caracteres). */
+export class InvalidBusinessSlugError extends BusinessError {
+  readonly httpStatus = 400;
+  readonly code = 'BUSINESS_SLUG_INVALID';
+
+  constructor() {
+    super('The business slug is not valid');
+  }
+}
+
+/** Ya usó todos sus cambios de URL (ver `MAX_SLUG_CHANGES`). */
+export class SlugChangeLimitReachedError extends BusinessError {
+  readonly httpStatus = 409;
+  readonly code = 'BUSINESS_SLUG_CHANGE_LIMIT';
+
+  constructor() {
+    super('The business slug can no longer be changed');
+  }
+}
+
 export class UserAlreadyHasBusinessError extends BusinessError {
   readonly httpStatus = 409;
   readonly code = 'USER_ALREADY_HAS_BUSINESS';

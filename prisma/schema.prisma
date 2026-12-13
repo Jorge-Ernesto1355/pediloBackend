@@ -20,6 +20,8 @@ model User {
   legalTermsVersion       String?
   legalPrivacyVersion     String?
   legalAcceptedAt         DateTime?
+  /// Última versión del tour de la Comanda que el usuario terminó o saltó (null: nunca).
+  comandaTourVersion      Int?
   sessions                Session[]
   accounts                Account[]
   passwordResetTokens     PasswordResetToken[]
@@ -121,6 +123,13 @@ model Business {
   id              String  @id @default(cuid())
   name            String
   slug            String  @unique
+  /// Veces que el negocio cambió su URL (máximo MAX_SLUG_CHANGES): cada URL anterior queda
+  /// apartada para él, así que sin tope una cuenta podría acaparar URLs.
+  slugChangeCount Int     @default(0)
+  /// Configuración inicial: solo los pasos opcionales que no se deducen de los datos
+  /// ({ review?: 'done' | 'skipped', share?: 'done' | 'skipped' }). WhatsApp y menú se leen
+  /// de BusinessSettings y Product, así nunca se piden dos veces.
+  setupProgress   Json    @default("{}")
   qrCodeToken     String  @unique @default(cuid())
   description     String?
   logoUrl         String?
@@ -158,6 +167,7 @@ model Business {
   globalOptionGroups GlobalOptionGroup[]
   ingredients        Ingredient[]
   recipeItems        RecipeItem[]
+  recipeTemplates    RecipeTemplate[]
   stockMovements     StockMovement[]
   stockAlerts        StockAlert[]
   inventorySettings  InventorySettings?
@@ -173,6 +183,7 @@ model Business {
   tableMoves         TableMove[]
   tableMoveRequests  TableMoveRequest[]
   achievements       BusinessAchievement[]
+  orderFeedback      OrderFeedback[]
 }
 
 // Logro ganado por el negocio (catálogo en src/modules/achievements/domain). `unlockedAt` es la
@@ -195,10 +206,13 @@ model BusinessAchievement {
 }
 
 model BusinessSlugHistory {
-  id         String   @id @default(cuid())
-  slug       String   @unique
-  businessId String
-  createdAt  DateTime @default(now())
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  businessId    String
+  createdAt     DateTime @default(now())
+  /// Última vez que alguien abrió el menú con esta URL anterior. Sin visitas en
+  /// SLUG_RELEASE_AFTER_DAYS, otro negocio la puede tomar.
+  lastVisitedAt DateTime @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
@@ -294,6 +308,10 @@ model BusinessSettings {
   // Mesas: si es true, el comensal no puede abrir la cuenta con su pedido (el mesero la activa).
   tableActivationRequired Boolean @default(false)
 
+  // Desechables: si es true, los pedidos para llevar y a domicilio cobran el desechable de cada
+  // producto (Product.packagingPrice o, si no tiene, el de su categoría). En mesa nunca se cobra.
+  packagingEnabled Boolean @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -334,10 +352,12 @@ model Category {
   businessId String
   menuId     String
 
-  name        String
-  description String?
-  sortOrder   Int     @default(0)
-  isActive    Boolean @default(true)
+  name           String
+  description    String?
+  sortOrder      Int      @default(0)
+  isActive       Boolean  @default(true)
+  /// Desechable por pieza para llevar/domicilio que heredan sus productos (null = sin cobro).
+  packagingPrice Decimal? @db.Decimal(10, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -359,10 +379,12 @@ model Product {
   businessId String
   categoryId String
 
-  name        String
-  type        ProductType @default(PRODUCT)
-  description String?
-  price       Decimal     @db.Decimal(10, 2)
+  name           String
+  type           ProductType @default(PRODUCT)
+  description    String?
+  price          Decimal     @db.Decimal(10, 2)
+  /// Desechable por pieza propio del producto; null = el de su categoría.
+  packagingPrice Decimal?    @db.Decimal(10, 2)
 
   imageUrl      String?
   imageBlurUrl  String?
@@ -388,6 +410,7 @@ model Product {
   loyaltyPrograms    LoyaltyProgram[]           @relation("LoyaltyProgramRewardProduct")
   loyaltyRewards     LoyaltyReward[]            @relation("LoyaltyRewardProduct")
   recipeItems        RecipeItem[]
+  recipeTemplates    ProductRecipeTemplate[]
 
   @@index([businessId, isAvailable, createdAt])
   @@index([businessId, categoryId])
@@ -595,9 +618,16 @@ model Order {
 
   // Premio de lealtad canjeado en este pedido (copia histórica: se conserva aunque el
   // pedido se cancele y el premio vuelva a estar disponible) y cuánto descontó.
-  // total = subtotal - discountAmount - loyaltyDiscountAmount.
+  // total = subtotal - discountAmount - loyaltyDiscountAmount + packagingFee.
   loyaltyRewardId       String?
   loyaltyDiscountAmount Decimal @default(0) @db.Decimal(10, 2)
+
+  // Desechables de un pedido para llevar o a domicilio (suma de OrderItem.packagingUnitPrice ×
+  // cantidad). Es del restaurante, así que va dentro de total (a diferencia del envío).
+  // packagingWaived: el personal quitó el cobro (el cliente trae su recipiente, etc.); la
+  // cocina sigue sabiendo cuántos desechables empacar.
+  packagingFee    Decimal @default(0) @db.Decimal(10, 2)
+  packagingWaived Boolean @default(false)
 
   // Servicio en mesa. tableId es una copia histórica (la mesa donde se sirve el pedido; cambia
   // si se mueve la cuenta). tableSessionId es la cuenta abierta a la que suma. Pedidos del QR
@@ -610,6 +640,9 @@ model Order {
   rejectedAt         DateTime?
   rejectedByUserId   String?
   rejectedReason     String?   @db.VarChar(200)
+  // Pedido del menú público (link): huella (SHA-256) de la llave con la que el cliente sigue su
+  // solicitud (en revisión, aceptada o rechazada) sin cuenta. La llave solo la tiene él.
+  trackingToken      String?   @unique @db.VarChar(64)
   // Cancelación hecha por el personal (p. ej. el mesero quita un pedido de la cuenta de una
   // mesa): quién, cuándo y motivo opcional. Los pedidos cancelados no suman a la cuenta.
   cancelledAt        DateTime?
@@ -639,6 +672,7 @@ model Order {
   table            DiningTable?         @relation(fields: [tableId], references: [id], onDelete: SetNull)
   tableSession     TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   dinerSession     DinerSession?        @relation(fields: [dinerSessionId], references: [id], onDelete: SetNull)
+  feedback         OrderFeedback?
 
   @@unique([businessId, orderNumber])
   @@unique([businessId, idempotencyKey])
@@ -649,6 +683,38 @@ model Order {
   @@index([tableSessionId, status])
   @@index([dinerSessionId, status])
   @@index([tableId])
+}
+
+// Opinión privada del cliente sobre su pedido (menú público): la deja desde el seguimiento,
+// con la misma llave, una vez que el pedido está listo o entregado. Solo la ve el restaurante.
+// resolvedAt: el restaurante ya atendió una opinión baja (p. ej. le escribió por WhatsApp).
+model OrderFeedback {
+  id               String               @id @default(cuid())
+  businessId       String
+  orderId          String               @unique
+  rating           Int
+  issues           OrderFeedbackIssue[]
+  comment          String?              @db.VarChar(280)
+  createdAt        DateTime             @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@index([businessId, resolvedAt, rating])
+}
+
+enum OrderFeedbackIssue {
+  SLOW
+  COLD
+  MISSING_ITEM
+  WRONG_ITEM
+  TASTE
+  PORTION
+  PACKAGING
+  SERVICE
 }
 
 model OrderModification {
@@ -825,12 +891,16 @@ model OrderItem {
   unitPrice   Decimal @db.Decimal(10, 2)
   quantity    Int
 
-  subtotal          Decimal @db.Decimal(10, 2)
-  unitPriceOriginal Decimal @default(0) @db.Decimal(10, 2)
-  discountAmount    Decimal @default(0) @db.Decimal(10, 2)
-  unitPriceFinal    Decimal @default(0) @db.Decimal(10, 2)
-  discountId        String?
-  discountLabel     String?
+  subtotal           Decimal @db.Decimal(10, 2)
+  unitPriceOriginal  Decimal @default(0) @db.Decimal(10, 2)
+  discountAmount     Decimal @default(0) @db.Decimal(10, 2)
+  unitPriceFinal     Decimal @default(0) @db.Decimal(10, 2)
+  discountId         String?
+  discountLabel      String?
+  /// Comentario de cocina del renglón ("semi dorado"); la comanda lo muestra como etiqueta.
+  notes              String? @db.VarChar(50)
+  /// Desechable por pieza que aplicaba al pedirse (0 en mesa o sin cobro de desechables).
+  packagingUnitPrice Decimal @default(0) @db.Decimal(10, 2)
 
   order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product  Product   @relation(fields: [productId], references: [id])
@@ -1054,24 +1124,58 @@ model RecipeItem {
   ingredientId String
   quantity     Decimal @db.Decimal(14, 3)
 
-  productId       String?
-  productOptionId String?
-  globalOptionId  String?
+  productId        String?
+  productOptionId  String?
+  globalOptionId   String?
+  recipeTemplateId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  ingredient    Ingredient     @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
-  product       Product?       @relation(fields: [productId], references: [id], onDelete: Cascade)
-  productOption ProductOption? @relation(fields: [productOptionId], references: [id], onDelete: Cascade)
-  globalOption  GlobalOption?  @relation(fields: [globalOptionId], references: [id], onDelete: Cascade)
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  ingredient     Ingredient      @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  product        Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productOption  ProductOption?  @relation(fields: [productOptionId], references: [id], onDelete: Cascade)
+  globalOption   GlobalOption?   @relation(fields: [globalOptionId], references: [id], onDelete: Cascade)
+  recipeTemplate RecipeTemplate? @relation(fields: [recipeTemplateId], references: [id], onDelete: Cascade)
 
   @@unique([productId, ingredientId])
   @@unique([productOptionId, ingredientId])
   @@unique([globalOptionId, ingredientId])
+  @@unique([recipeTemplateId, ingredientId])
   @@index([businessId])
   @@index([ingredientId])
+}
+
+// Receta global: ingredientes compartidos (sus renglones son RecipeItem con recipeTemplateId).
+// Los productos quedan ligados: si la receta cambia, cambia en todos ellos. Al vender, la receta
+// del producto es la suya más la de sus recetas globales; si el producto tiene el mismo
+// ingrediente en su receta propia, manda la cantidad del producto.
+model RecipeTemplate {
+  id         String   @id @default(cuid())
+  businessId String
+  name       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business    Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  recipeItems RecipeItem[]
+  products    ProductRecipeTemplate[]
+
+  @@unique([businessId, name])
+  @@index([businessId])
+}
+
+model ProductRecipeTemplate {
+  productId  String
+  templateId String
+  createdAt  DateTime @default(now())
+
+  product  Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  template RecipeTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@id([productId, templateId])
+  @@index([templateId])
 }
 
 // Append-only ledger. Stock is never edited directly: every change is a row here.

@@ -2,6 +2,8 @@ export interface BusinessProps {
   id: string;
   name: string;
   slug: string;
+  /** Veces que cambió su URL. Sin dato (negocio recién armado en memoria) cuenta como 0. */
+  slugChangeCount?: number;
   qrCodeToken: string;
   description?: string | null;
   logoUrl?: string | null;
@@ -32,6 +34,8 @@ export interface BusinessCoordinates {
   longitude: number;
 }
 
+import { MAX_SLUG_CHANGES } from '../businessSlug.js';
+
 export class Business {
   private constructor(private readonly props: BusinessProps) {}
 
@@ -49,6 +53,11 @@ export class Business {
 
   public get slug(): string {
     return this.props.slug;
+  }
+
+  /** Cambios de URL que le quedan (para avisarle en el formulario antes de guardar). */
+  public get slugChangesLeft(): number {
+    return Math.max(0, MAX_SLUG_CHANGES - (this.props.slugChangeCount ?? 0));
   }
 
   public get qrCodeToken(): string {
@@ -87,7 +96,7 @@ export class Business {
     return this.props.businessSchedule;
   }
 
-  public toJSON(): BusinessProps {
-    return { ...this.props };
+  public toJSON(): BusinessProps & { slugChangesLeft: number } {
+    return { ...this.props, slugChangesLeft: this.slugChangesLeft };
   }
 }

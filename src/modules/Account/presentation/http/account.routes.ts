@@ -8,6 +8,9 @@ import {
 } from '@/modules/auth/infrastructure/persistence/PrismaAccountRepository.js';
 import { AccountService } from '@/modules/auth/application/services/AccountService.js';
 import { AccountController } from './AccountController.js';
+import { TourProgressController } from './TourProgressController.js';
+import { TourProgressService } from '@/modules/auth/application/services/TourProgressService.js';
+import { PrismaTourProgressRepository } from '@/modules/auth/infrastructure/persistence/PrismaTourProgressRepository.js';
 import { createRequireAuth } from '@/shared/config/authentication/auth.middleware.js';
 import { PasswordRecoveryRateLimiter } from '@/modules/auth/presentation/http/passwordRecoveryRateLimiter.js';
 
@@ -18,6 +21,9 @@ const accountService = new AccountService(
   authProvider,
 );
 export const accountController = new AccountController(accountService);
+const tourProgressController = new TourProgressController(
+  new TourProgressService(new PrismaTourProgressRepository(prisma)),
+);
 const requireAuth = createRequireAuth(authProvider);
 const emailVerificationRateLimiter = new PasswordRecoveryRateLimiter();
 
@@ -25,6 +31,9 @@ export const accountRouter = Router();
 accountRouter.use(requireAuth);
 accountRouter.get('/', accountController.get);
 accountRouter.patch('/', accountController.update);
+// Recorridos guiados del panel: se muestran hasta que el usuario guarda la versión actual.
+accountRouter.get('/tours', tourProgressController.get);
+accountRouter.put('/tours/:tour', tourProgressController.complete);
 accountRouter.post(
   '/email-verification',
   emailVerificationRateLimiter.middleware(

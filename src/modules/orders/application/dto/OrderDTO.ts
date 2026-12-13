@@ -6,6 +6,11 @@ import {
 
 export interface CreateOrderDTO {
   customer: { name: string | null; phone: string | null };
+  /**
+   * Solo pedidos del personal tomados sin internet: cuándo se tomó (ver placedAtFromAge). El
+   * pedido y su primer estado se guardan con esta hora en vez de la hora en que llegó.
+   */
+  placedAt?: Date;
   items: {
     productId: string;
     quantity: number;
@@ -13,6 +18,8 @@ export interface CreateOrderDTO {
     comboChoiceIds?: string[];
     /** Ingredientes de la receta del producto que se quitan en este renglón. */
     removedIngredientIds?: string[];
+    /** Comentario de cocina del renglón ("semi dorado"). */
+    notes?: string;
     expectedUnitPrice?: number;
     expected_unit_price?: number;
   }[];
@@ -44,7 +51,15 @@ export interface CreateOrderDTO {
   loyaltyRewardId?: string;
   /** Pedido del mesero para una mesa: entra ya aceptado a la cuenta abierta de la mesa. */
   tableId?: string;
+  /** Solo "Nueva orden": el personal quita el cobro de desechables. */
+  packagingWaived?: boolean;
 }
+/** Filtros de los conteos de la comanda: los de la lista, sin estado ni paginación. */
+export type OrderStatusCountsDTO = Pick<
+  ListOrdersDTO,
+  'businessId' | 'search' | 'period' | 'groupTables'
+>;
+
 export interface ListOrdersDTO {
   businessId: string;
   status?: OrderStatus;
@@ -65,6 +80,12 @@ export interface ListOrdersDTO {
    * más antiguo al más reciente. Ignora `status` y `groupTables`.
    */
   kitchen?: boolean;
+  /**
+   * Solicitudes de clientes (menú público y QR de mesa). pending: por aceptar, de la más
+   * antigua a la más reciente · approved / rejected: ya respondidas, la decisión más reciente
+   * primero. Ignora `status`, `groupTables` y `kitchen`.
+   */
+  requests?: 'pending' | 'approved' | 'rejected';
 }
 
 export interface UpdateOrderDTO {
@@ -72,6 +93,8 @@ export interface UpdateOrderDTO {
   customerId?: string | null;
   fulfillmentType?: OrderFulfillmentType;
   paymentMethod?: OrderPaymentMethod;
+  /** El personal quita (true) o vuelve a cobrar (false) los desechables. */
+  packagingWaived?: boolean;
   items: {
     id?: string;
     productId: string;
@@ -80,5 +103,7 @@ export interface UpdateOrderDTO {
     comboChoiceIds?: string[];
     /** Omitido en un renglón existente: se conservan los ingredientes que ya se quitaron. */
     removedIngredientIds?: string[];
+    /** Omitido en un renglón existente: se conserva su comentario. Vacío lo borra. */
+    notes?: string;
   }[];
 }
