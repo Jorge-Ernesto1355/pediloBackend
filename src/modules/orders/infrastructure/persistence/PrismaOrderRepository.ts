@@ -80,6 +80,7 @@ import {
   isTransientDbError,
   orderCreateRetryDelayMs,
 } from './transientDbError.js';
+import { orderedIds } from './orderedIds.js';
 import { DeliveryDestinationInvalidError } from '@/modules/delivery/domain/errors/DeliveryErrors.js';
 import { loadDeliverySettings } from '@/modules/delivery/infrastructure/persistence/PrismaDeliverySettingsRepository.js';
 import { OFFER_TTL_MS } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -114,6 +115,29 @@ import {
 
 /** Pedido ligado a una mesa (servicio en mesa). */
 type TableOrderTarget = { tableId: string; dinerSessionId?: string };
+
+/** Lo que hace falta de cada producto para validar y cobrar un pedido. */
+const orderProductInclude = {
+  category: { select: { menuId: true, packagingPrice: true } },
+  optionGroups: { include: { options: true } },
+  globalOptionGroups: { include: { group: { include: { options: true } } } },
+  comboOptionGroups: { include: { products: { include: { product: true } } } },
+  comboIncludes: { include: { product: true } },
+  recipeItems: {
+    select: { ingredientId: true, ingredient: { select: { name: true } } },
+  },
+  recipeTemplates: {
+    select: {
+      template: {
+        select: {
+          recipeItems: {
+            select: { ingredientId: true, ingredient: { select: { name: true } } },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ProductInclude;
 
 const orderInclude = {
   table: { select: { id: true, number: true } },
@@ -207,12 +231,16 @@ export class PrismaOrderRepository implements OrderRepository {
     input: CreateOrderDTO,
     idempotencyKey?: string,
   ): Promise<Order> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: ownerUserId },
-      select: { businessId: true },
-    });
-    if (!user?.businessId) throw new OrderBusinessNotFoundError();
-    if (user.businessId !== businessId) throw new OrderBusinessAccessError();
+    // El acceso se revisa a la vez que se leen el negocio y los productos (no antes): con la
+    // base de datos lejos, cada consulta en fila suma un viaje de ida y vuelta.
+    const authorize = async () => {
+      const user = await this.prisma.user.findUnique({
+        where: { id: ownerUserId },
+        select: { businessId: true },
+      });
+      if (!user?.businessId) throw new OrderBusinessNotFoundError();
+      if (user.businessId !== businessId) throw new OrderBusinessAccessError();
+    };
     return this.createWithSource(
       businessId,
       input,
@@ -220,6 +248,8 @@ export class PrismaOrderRepository implements OrderRepository {
       idempotencyKey,
       ownerUserId,
       input.tableId ? { tableId: input.tableId } : undefined,
+      undefined,
+      authorize,
     );
   }
 
@@ -259,14 +289,64 @@ export class PrismaOrderRepository implements OrderRepository {
     table?: TableOrderTarget,
     /** Menú público con llave: token de seguimiento derivado de ella (ver `create`). */
     creatorTrackingToken?: string,
+    /** Revisa que quien crea el pedido pueda hacerlo; corre junto con las lecturas. */
+    authorize?: () => Promise<void>,
     dbRetry = 0,
   ): Promise<Order> {
-    if (idempotencyKey) {
-      const existing = await this.prisma.order.findUnique({
-        where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
-        include: orderInclude,
-      });
-      if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
+    // Todo lo que solo se LEE va antes de la transacción y en paralelo: un viaje a la base de
+    // datos en lugar de uno por consulta. Lo que decide el pedido (número, cliente, stock,
+    // mesa, premios) sigue dentro de la transacción. Postgres lee con READ COMMITTED: dentro o
+    // fuera de la transacción estas lecturas ven lo mismo.
+    const now = new Date();
+    const [existing, business, products, menuDiscounts, customerBefore] = await Promise.all([
+      idempotencyKey
+        ? this.prisma.order.findUnique({
+            where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
+            include: orderInclude,
+          })
+        : null,
+      this.prisma.business.findUnique({
+        where: { id: businessId },
+        select: {
+          id: true,
+          name: true,
+          paymentCard: { where: { isActive: true } },
+          settings: { select: { packagingEnabled: true } },
+        },
+      }),
+      this.prisma.product.findMany({
+        where: {
+          id: { in: input.items.map((item) => item.productId) },
+          businessId,
+          isAvailable: true,
+        },
+        include: orderProductInclude,
+      }),
+      this.prisma.discount?.findMany
+        ? this.prisma.discount.findMany({
+            where: {
+              businessId,
+              status: 'ACTIVE',
+              startsAt: { lte: now },
+              endsAt: { gt: now },
+            },
+            include: { products: true, categories: true, menus: true },
+          })
+        : [],
+      // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
+      // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
+      input.customer.phone
+        ? this.prisma.customer.findUnique({
+            where: { businessId_phone: { businessId, phone: input.customer.phone } },
+            select: { id: true },
+          })
+        : null,
+      authorize?.(),
+    ]);
+    if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
+    if (!business) throw new OrderBusinessNotFoundError();
+    if (input.paymentMethod === 'TRANSFER' && !business.paymentCard) {
+      throw new OrderTransferUnavailableError();
     }
     let created: {
       id: string;
@@ -277,18 +357,6 @@ export class PrismaOrderRepository implements OrderRepository {
     try {
       created = await this.prisma.$transaction(
         async (tx) => {
-          const business = await tx.business.findUnique({
-            where: { id: businessId },
-            select: {
-              id: true,
-              paymentCard: { where: { isActive: true } },
-              settings: { select: { packagingEnabled: true } },
-            },
-          });
-          if (!business) throw new OrderBusinessNotFoundError();
-          if (input.paymentMethod === 'TRANSFER' && !business.paymentCard) {
-            throw new OrderTransferUnavailableError();
-          }
           // Servicio en mesa: bloquea la mesa y abre (o reutiliza) su cuenta en esta misma
           // transacción; nunca queda un pedido de mesa sin cuenta ni dos cuentas abiertas.
           const tableOrder = table
@@ -315,42 +383,6 @@ export class PrismaOrderRepository implements OrderRepository {
           });
           const packagingWaived =
             source === 'RESTAURANT' && chargesPackaging && input.packagingWaived === true;
-          const productIds = input.items.map((item) => item.productId);
-          const products = await tx.product.findMany({
-            where: { id: { in: productIds }, businessId, isAvailable: true },
-            include: {
-              category: { select: { menuId: true, packagingPrice: true } },
-              optionGroups: { include: { options: true } },
-              globalOptionGroups: { include: { group: { include: { options: true } } } },
-              comboOptionGroups: { include: { products: { include: { product: true } } } },
-              comboIncludes: { include: { product: true } },
-              recipeItems: {
-                select: { ingredientId: true, ingredient: { select: { name: true } } },
-              },
-              recipeTemplates: {
-                select: {
-                  template: {
-                    select: {
-                      recipeItems: {
-                        select: { ingredientId: true, ingredient: { select: { name: true } } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          });
-          const menuDiscounts = tx.discount?.findMany
-            ? await tx.discount.findMany({
-                where: {
-                  businessId,
-                  status: 'ACTIVE',
-                  startsAt: { lte: new Date() },
-                  endsAt: { gt: new Date() },
-                },
-                include: { products: true, categories: true, menus: true },
-              })
-            : [];
           const productMap = new Map(products.map((product) => [product.id, product]));
           const items: {
             productId: string;
@@ -556,14 +588,6 @@ export class PrismaOrderRepository implements OrderRepository {
             where: { businessId },
             _max: { orderNumber: true },
           });
-          // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su
-          // tarjeta: nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
-          const customerBefore = input.customer.phone
-            ? await tx.customer.findUnique({
-                where: { businessId_phone: { businessId, phone: input.customer.phone } },
-                select: { id: true },
-              })
-            : null;
           const savedCustomer = input.customer.phone
             ? await tx.customer.upsert({
                 where: {
@@ -577,7 +601,6 @@ export class PrismaOrderRepository implements OrderRepository {
 
           // Premio de lealtad (uno por pedido). Se valida y bloquea aquí; si ya no aplica o
           // su descuento cambió, el pedido NO se crea y el cliente confirma el nuevo total.
-          const now = new Date();
           const loyaltyReward =
             source === 'PUBLIC' && input.loyalty
               ? await lockRewardForRedemption(tx, {
@@ -695,7 +718,23 @@ export class PrismaOrderRepository implements OrderRepository {
             }
           }
           const orderPackagingFee = packagingFee(items, packagingWaived);
+          // Productos, opciones e ingredientes quitados se guardan en lote (una inserción por
+          // tabla, no una por fila). Los ids se generan aquí, en orden, porque el pedido muestra
+          // sus productos y opciones ordenados por id.
+          const orderItems = [...items, ...(rewardItem ? [rewardItem] : [])];
+          const itemIds = orderedIds(orderItems.length);
+          const optionRows = orderItems.flatMap((item, index) =>
+            item.options.map((option) => ({ ...option, orderItemId: itemIds[index]! })),
+          );
+          const optionIds = orderedIds(optionRows.length);
+          const removedRows = orderItems.flatMap((item, index) =>
+            item.removedIngredients.map((removed) => ({
+              ...removed,
+              orderItemId: itemIds[index]!,
+            })),
+          );
           const order = await tx.order.create({
+            select: { id: true, createdAt: true },
             data: {
               businessId,
               customerId: savedCustomer?.id,
@@ -731,13 +770,6 @@ export class PrismaOrderRepository implements OrderRepository {
                     deliveryFee: deliveryQuote.fee,
                   }
                 : {}),
-              items: {
-                create: [...items, ...(rewardItem ? [rewardItem] : [])].map((item) => ({
-                  ...item,
-                  options: { create: item.options },
-                  removedIngredients: { create: item.removedIngredients },
-                })),
-              },
               ...(tableOrder
                 ? {
                     tableId: tableOrder.tableId,
@@ -750,16 +782,35 @@ export class PrismaOrderRepository implements OrderRepository {
                 : {}),
               // Tomado sin internet en el panel: queda con la hora en que se tomó.
               ...(source === 'RESTAURANT' && input.placedAt ? { createdAt: input.placedAt } : {}),
-              statusHistory: {
-                create: {
-                  status: initialStatus,
-                  ...(source === 'RESTAURANT' && input.placedAt
-                    ? { createdAt: input.placedAt }
-                    : {}),
-                },
-              },
             },
           });
+          // Sin escrituras anidadas: Prisma releería el pedido al terminar (un viaje más).
+          await tx.orderItem.createMany({
+            data: orderItems.map(
+              ({ options: _options, removedIngredients: _removed, ...item }, index) => ({
+                ...item,
+                id: itemIds[index]!,
+                orderId: order.id,
+              }),
+            ),
+          });
+          await tx.orderStatusHistory.createMany({
+            data: [
+              {
+                orderId: order.id,
+                status: initialStatus,
+                ...(source === 'RESTAURANT' && input.placedAt
+                  ? { createdAt: input.placedAt }
+                  : {}),
+              },
+            ],
+          });
+          if (optionRows.length > 0)
+            await tx.orderItemOption.createMany({
+              data: optionRows.map((option, index) => ({ ...option, id: optionIds[index]! })),
+            });
+          if (removedRows.length > 0)
+            await tx.orderItemRemovedIngredient.createMany({ data: removedRows });
           if (appliedDiscountId) {
             await tx.customerDiscount.update({
               where: { id: appliedDiscountId },
@@ -819,6 +870,7 @@ export class PrismaOrderRepository implements OrderRepository {
           actorUserId,
           table,
           creatorTrackingToken,
+          undefined,
           dbRetry + 1,
         );
       }
@@ -843,10 +895,23 @@ export class PrismaOrderRepository implements OrderRepository {
       include: orderInclude,
     });
     if (!order) throw new Error('Created order could not be loaded');
-    return this.withCreatorDetails(await toDomain(order), businessId, {
-      loyaltyCardToken: created.loyaltyCardToken,
-      trackingToken: created.trackingToken,
-    });
+    return this.withCreatorDetails(
+      await toDomain(order),
+      businessId,
+      {
+        loyaltyCardToken: created.loyaltyCardToken,
+        trackingToken: created.trackingToken,
+      },
+      business.paymentCard
+        ? {
+            clabe: business.paymentCard.clabe,
+            beneficiaryName: business.paymentCard.beneficiaryName,
+            bankCode: business.paymentCard.bankCode,
+            bankName: business.paymentCard.bankName,
+            business: { name: business.name },
+          }
+        : null,
+    );
   }
 
   /**
@@ -884,6 +949,14 @@ export class PrismaOrderRepository implements OrderRepository {
     domain: Order,
     businessId: string,
     created: { loyaltyCardToken: string | null; trackingToken: string | null },
+    /** Tarjeta activa ya leída al crear el pedido (evita leerla otra vez). */
+    loadedCard?: {
+      clabe: string;
+      beneficiaryName: string;
+      bankCode: string;
+      bankName: string;
+      business: { name: string };
+    } | null,
   ): Promise<Order> {
     const mapped =
       created.loyaltyCardToken || created.trackingToken
@@ -894,7 +967,7 @@ export class PrismaOrderRepository implements OrderRepository {
           })
         : domain;
     if (mapped.toJSON().paymentMethod === 'TRANSFER') {
-      const card = await this.prisma.restaurantPaymentCard.findUnique({
+      const card = loadedCard !== undefined ? loadedCard : await this.prisma.restaurantPaymentCard.findUnique({
         where: { businessId },
         select: {
           clabe: true,

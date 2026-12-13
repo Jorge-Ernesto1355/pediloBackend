@@ -95,9 +95,14 @@ describe('PrismaOrderRepository customer identity', () => {
         aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 0 } }),
         create: vi.fn().mockResolvedValue({ id: row.id, createdAt }),
       },
+      orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
+      orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       customer: { upsert: vi.fn() },
     };
     const prisma = {
+      business: tx.business,
+      product: tx.product,
       $transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) => {
         const result = await callback(tx);
         sequence.push('commit');
@@ -114,33 +119,31 @@ describe('PrismaOrderRepository customer identity', () => {
       items: [{ productId: 'product-1', quantity: 1, optionIds: ['option-1'] }],
     });
 
-    expect(tx.order.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          items: {
-            create: [
-              expect.objectContaining({
-                options: {
-                  create: [
-                    {
-                      name: 'Hamburguesa clásica',
-                      groupName: 'Productos incluidos',
-                      price: 0,
-                    },
-                    {
-                      name: 'Queso',
-                      groupName: 'Extras',
-                      price: 5,
-                      productOptionId: 'option-1',
-                    },
-                  ],
-                },
-              }),
-            ],
-          },
-        }),
-      }),
-    );
+    const itemRows = tx.orderItem.createMany.mock.calls[0]![0].data;
+    expect(itemRows).toEqual([
+      expect.objectContaining({ orderId: 'order-1', productId: 'product-1', unitPrice: 105 }),
+    ]);
+    expect(itemRows[0]).not.toHaveProperty('options');
+    const optionRows = tx.orderItemOption.createMany.mock.calls[0]![0].data;
+    expect(optionRows).toEqual([
+      {
+        id: expect.any(String),
+        orderItemId: itemRows[0].id,
+        name: 'Hamburguesa clásica',
+        groupName: 'Productos incluidos',
+        price: 0,
+      },
+      {
+        id: expect.any(String),
+        orderItemId: itemRows[0].id,
+        name: 'Queso',
+        groupName: 'Extras',
+        price: 5,
+        productOptionId: 'option-1',
+      },
+    ]);
+    // Se leen ordenadas por id: los ids conservan el orden en que se eligieron.
+    expect(optionRows[0].id < optionRows[1].id).toBe(true);
     expect(sequence).toEqual(['commit', 'publish']);
     expect(publish).toHaveBeenCalledWith({
       orderId: 'order-1',
@@ -175,6 +178,8 @@ describe('PrismaOrderRepository customer identity', () => {
         aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 0 } }),
         create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
       },
+      orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       customer: {
         // El cliente ya existía (no recibe llave de tarjeta de lealtad).
         findUnique: vi.fn().mockResolvedValue({ id: 'customer-1' }),
@@ -201,6 +206,9 @@ describe('PrismaOrderRepository customer identity', () => {
       },
     };
     const prisma = {
+      business: tx.business,
+      product: tx.product,
+      customer: tx.customer,
       $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
       order: { findUnique: vi.fn().mockResolvedValue(row) },
     } as unknown as PrismaClient;
@@ -262,9 +270,13 @@ describe('PrismaOrderRepository customer identity', () => {
         aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 30 } }),
         create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
       },
+      orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       customer: { upsert: vi.fn() },
     };
     const prisma = {
+      business: tx.business,
+      product: tx.product,
       user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
       $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
       order: { findUnique: vi.fn().mockResolvedValue(row) },
@@ -294,7 +306,10 @@ describe('PrismaOrderRepository customer identity', () => {
   it('rejects a restaurant order for another business', async () => {
     const prisma = {
       user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
-    } as unknown as PrismaClient;
+      business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-2' }) },
+      product: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn(),
+    } as unknown as PrismaClient & { $transaction: ReturnType<typeof vi.fn> };
 
     await expect(
       new PrismaOrderRepository(prisma).createForRestaurant('user-1', 'business-2', {
@@ -302,6 +317,7 @@ describe('PrismaOrderRepository customer identity', () => {
         items: [{ productId: 'product-1', quantity: 1 }],
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'ORDER_BUSINESS_ACCESS_DENIED' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });
 

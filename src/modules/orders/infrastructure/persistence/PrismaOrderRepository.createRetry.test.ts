@@ -83,10 +83,15 @@ function createPrisma(failures: unknown[], existingByKey: ReturnType<typeof orde
       aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 6 } }),
       create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
     },
+    orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     customer: { upsert: vi.fn() },
   };
   const pending = [...failures];
   const prisma = {
+    // Lo que solo se lee va fuera de la transacción.
+    business: tx.business,
+    product: tx.product,
     user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
     $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => {
       const failure = pending.shift();
@@ -256,7 +261,9 @@ describe('PrismaOrderRepository order taken offline (placedAt)', () => {
 
     const data = tx.order.create.mock.calls[0]![0].data;
     expect(data.createdAt).toEqual(placedAt);
-    expect(data.statusHistory.create.createdAt).toEqual(placedAt);
+    expect(tx.orderStatusHistory.createMany.mock.calls[0]![0].data[0].createdAt).toEqual(
+      placedAt,
+    );
   });
 
   it('keeps the arrival time when there is no placedAt', async () => {
@@ -266,7 +273,9 @@ describe('PrismaOrderRepository order taken offline (placedAt)', () => {
 
     const data = tx.order.create.mock.calls[0]![0].data;
     expect(data).not.toHaveProperty('createdAt');
-    expect(data.statusHistory.create).not.toHaveProperty('createdAt');
+    expect(tx.orderStatusHistory.createMany.mock.calls[0]![0].data[0]).not.toHaveProperty(
+      'createdAt',
+    );
   });
 
   it('ignores placedAt on public orders', async () => {

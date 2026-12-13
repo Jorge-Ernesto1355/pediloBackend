@@ -70,9 +70,15 @@ describe('PrismaOrderRepository item notes', () => {
         aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 6 } }),
         create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
       },
+      orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       customer: { upsert: vi.fn() },
     };
     const prisma = {
+      business: tx.business,
+      product: tx.product,
       user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
       $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
       order: { findUnique: vi.fn().mockResolvedValue(row) },
@@ -90,7 +96,7 @@ describe('PrismaOrderRepository item notes', () => {
       },
     );
 
-    const created = tx.order.create.mock.calls[0]?.[0].data.items.create;
+    const created = tx.orderItem.createMany.mock.calls[0]?.[0].data;
     expect(created[0]).toMatchObject({ notes: 'semi dorado' });
     expect(created[1]).toMatchObject({ notes: null });
     expect(result.toJSON().items[0]?.notes).toBe('semi dorado');

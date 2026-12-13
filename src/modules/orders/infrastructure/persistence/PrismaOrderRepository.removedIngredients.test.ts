@@ -77,9 +77,15 @@ function createPrisma(row: ReturnType<typeof orderRow>) {
       aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 6 } }),
       create: vi.fn().mockResolvedValue({ id: row.id, createdAt: row.createdAt }),
     },
+    orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     customer: { upsert: vi.fn() },
   };
   const prisma = {
+    business: tx.business,
+    product: tx.product,
     user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
     $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
     order: { findUnique: vi.fn().mockResolvedValue(row) },
@@ -101,12 +107,10 @@ describe('PrismaOrderRepository removed ingredients', () => {
       },
     );
 
-    const created = tx.order.create.mock.calls[0]?.[0].data.items.create[0];
-    expect(created).toMatchObject({
-      productId: 'taco',
-      quantity: 2,
-      unitPrice: 30,
-      removedIngredients: { create: [{ ingredientId: 'onion', name: 'Cebolla' }] },
+    const created = tx.orderItem.createMany.mock.calls[0]?.[0].data[0];
+    expect(created).toMatchObject({ productId: 'taco', quantity: 2, unitPrice: 30 });
+    expect(tx.orderItemRemovedIngredient.createMany).toHaveBeenCalledWith({
+      data: [{ ingredientId: 'onion', name: 'Cebolla', orderItemId: created.id }],
     });
     expect(result.toJSON().items[0]?.removedIngredients).toEqual([
       { ingredientId: 'onion', name: 'Cebolla' },

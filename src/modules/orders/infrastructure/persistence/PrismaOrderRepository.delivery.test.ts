@@ -67,6 +67,10 @@ function setup({ enabled = true } = {}) {
       aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 0 } }),
       create: vi.fn().mockResolvedValue({ id: 'order-1', createdAt: now }),
     },
+    orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     customer: { upsert: vi.fn() },
   };
   const loadedRow = {
@@ -99,6 +103,8 @@ function setup({ enabled = true } = {}) {
     statusHistory: [],
   };
   const prisma = {
+    business: tx.business,
+    product: tx.product,
     $transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) =>
       callback(tx),
     ),

@@ -53,9 +53,15 @@ function creationPrisma(row: ReturnType<typeof orderRow>) {
       aggregate: vi.fn().mockResolvedValue({ _max: { orderNumber: 1246 } }),
       create: vi.fn().mockResolvedValue({ id: row.id, createdAt: CREATED_AT }),
     },
+    orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     customer: { upsert: vi.fn() },
   };
   const prisma = {
+    business: tx.business,
+    product: tx.product,
     $transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) =>
       callback(tx),
     ),
@@ -78,7 +84,9 @@ describe('public menu order creation', () => {
 
     const data = tx.order.create.mock.calls[0]?.[0].data;
     expect(data.status).toBe('PENDING_APPROVAL');
-    expect(data.statusHistory).toEqual({ create: { status: 'PENDING_APPROVAL' } });
+    expect(tx.orderStatusHistory.createMany).toHaveBeenCalledWith({
+      data: [{ orderId: 'order-1', status: 'PENDING_APPROVAL' }],
+    });
     const token = order.toJSON().trackingToken;
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(data.trackingToken).toBe(hashToken(token!));

@@ -1,5 +1,8 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  // Carga cada `include` en UNA consulta (JOIN) en vez de una por relación: con la base de
+  // datos lejos del servidor, cada consulta de más cuesta un viaje de ida y vuelta.
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
