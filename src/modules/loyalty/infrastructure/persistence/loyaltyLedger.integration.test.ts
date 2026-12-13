@@ -289,23 +289,52 @@ describeDatabase('Lealtad · PostgreSQL (integración)', () => {
     expect(rejected.reason).toMatchObject({ code: 'LOYALTY_REWARD_UNAVAILABLE' });
   });
 
-  it('un pedido público con el premio descuenta y cancelarlo devuelve el premio', async () => {
+  // Un pedido del menú público llega como solicitud (PENDING_APPROVAL): sale de ahí solo con
+  // "Aceptar" o "Rechazar".
+  async function publicOrderWithReward(quantity: number, expectedDiscount: number) {
     const { owner, reward, card } = await customerWithReward();
     const order = await orders.create(businessId, {
       customer: { name: owner.name, phone: owner.phone },
-      items: [{ productId, quantity: 2 }],
-      loyalty: { cardToken: card.publicToken, rewardId: reward.id, expectedDiscount: 40 },
+      items: [{ productId, quantity }],
+      loyalty: { cardToken: card.publicToken, rewardId: reward.id, expectedDiscount },
     });
-    const json = order.toJSON();
-    expect(json).toMatchObject({ subtotal: 200, loyaltyDiscountAmount: 40, total: 160 });
+    return { reward, json: order.toJSON() };
+  }
+
+  async function rewardStatus(rewardId: string) {
+    return prisma.loyaltyReward.findUniqueOrThrow({ where: { id: rewardId } });
+  }
+
+  it('un pedido público con el premio descuenta y rechazarlo devuelve el premio', async () => {
+    const { reward, json } = await publicOrderWithReward(2, 40);
+    expect(json).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      subtotal: 200,
+      loyaltyDiscountAmount: 40,
+      total: 160,
+    });
     expect(json.loyaltyCardToken).toBeUndefined();
-    expect(
-      (await prisma.loyaltyReward.findUniqueOrThrow({ where: { id: reward.id } })).status,
-    ).toBe('REDEEMED');
+    expect((await rewardStatus(reward.id)).status).toBe('REDEEMED');
+
+    await orders.reject(ownerUserId, json.id, null);
+    expect(await rewardStatus(reward.id)).toMatchObject({
+      status: 'AVAILABLE',
+      redeemedOrderId: null,
+      redeemedAt: null,
+    });
+  });
+
+  it('aceptado y luego cancelado en cocina, el pedido público también devuelve el premio', async () => {
+    const { reward, json } = await publicOrderWithReward(1, 20);
+    await orders.approve(ownerUserId, json.id);
+    expect((await rewardStatus(reward.id)).status).toBe('REDEEMED');
 
     await orders.updateStatus(ownerUserId, json.id, 'CANCELLED');
-    const back = await prisma.loyaltyReward.findUniqueOrThrow({ where: { id: reward.id } });
-    expect(back).toMatchObject({ status: 'AVAILABLE', redeemedOrderId: null, redeemedAt: null });
+    expect(await rewardStatus(reward.id)).toMatchObject({
+      status: 'AVAILABLE',
+      redeemedOrderId: null,
+      redeemedAt: null,
+    });
   });
 
   it('si el descuento cambió durante el checkout, el pedido no se crea', async () => {
