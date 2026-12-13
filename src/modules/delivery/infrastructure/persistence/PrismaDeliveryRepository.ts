@@ -263,7 +263,7 @@ export class PrismaDeliveryRepository implements DeliveryRepository {
         ),
       },
       customer: { name: row.order.customerName, phone: row.order.customerPhone },
-      address: row.order.deliveryAddress ?? '',
+      address: row.order.deliveryAddress ?? null,
       neighborhood: row.order.deliveryNeighborhood,
       reference: row.order.deliveryReference,
       destination,

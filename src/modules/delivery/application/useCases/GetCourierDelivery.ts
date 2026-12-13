@@ -12,7 +12,8 @@ export interface CourierDeliveryView {
   restaurant: { name: string; address: string | null; location: Coordinates | null };
   /** El teléfono solo mientras la entrega está activa. */
   customer: { name: string | null; phone: string | null };
-  address: string;
+  /** Null si el cliente solo marcó el pin en el mapa. */
+  address: string | null;
   neighborhood: string | null;
   reference: string | null;
   destination: Coordinates;
