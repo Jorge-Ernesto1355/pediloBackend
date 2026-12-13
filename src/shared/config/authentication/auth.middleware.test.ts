@@ -58,4 +58,23 @@ describe('requireAuth', () => {
     expect(next).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledWith();
   });
+  it('does not read the session again when an earlier router already authenticated the request', async () => {
+    const user = User.create({
+      id: 'user-1',
+      email: 'user@example.com',
+      name: 'Test User',
+      emailVerified: true,
+      createdAt: new Date(),
+    });
+    const sessionReader = { getSession: vi.fn().mockResolvedValue(user) };
+    const middleware = createRequireAuth(sessionReader);
+    const req = request({ cookie: 'session=valid' });
+    const next = vi.fn();
+
+    await middleware(req, response() as never, next);
+    await middleware(req, response() as never, next);
+
+    expect(sessionReader.getSession).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledTimes(2);
+  });
 });

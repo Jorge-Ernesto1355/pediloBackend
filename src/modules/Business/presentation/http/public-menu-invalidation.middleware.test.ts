@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events';
 import type { NextFunction, Request, Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
-import { invalidatePublicMenuAfterSuccess } from './public-menu-invalidation.middleware.js';
+import {
+  invalidatePublicMenuAfterSuccess,
+  isNonCatalogRequest,
+} from './public-menu-invalidation.middleware.js';
 
 const mocks = vi.hoisted(() => ({
   invalidateBusiness: vi.fn().mockResolvedValue(null),
@@ -42,5 +45,36 @@ describe('invalidatePublicMenuAfterSuccess', () => {
     await vi.waitFor(() => expect(mocks.invalidateBusiness).toHaveBeenCalledTimes(1));
     expect(mocks.invalidateBusiness).toHaveBeenCalledWith('business-1');
     expect(mocks.invalidateUser).toHaveBeenCalledTimes(1);
+  });
+  it('skips order and table routes without touching the database or the caches', async () => {
+    mocks.findProduct.mockClear();
+    mocks.invalidateBusiness.mockClear();
+    mocks.invalidateUser.mockClear();
+    for (const originalUrl of [
+      '/api/v1/businesses/business-1/orders/restaurant',
+      '/api/v1/businesses/orders/order-1/status',
+      '/api/v1/businesses/orders/order-1/hand-over',
+      '/api/v1/businesses/tables/table-1/close',
+    ]) {
+      const request = { method: 'POST', originalUrl, user: { id: 'user-1' } } as unknown as Request;
+      const response = Object.assign(new EventEmitter(), { statusCode: 201 }) as unknown as Response;
+      const next = vi.fn() as NextFunction;
+      invalidatePublicMenuAfterSuccess(request, response, next);
+      expect(next).toHaveBeenCalledOnce();
+      expect(response.listenerCount('finish')).toBe(0);
+      response.emit('finish');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.findProduct).not.toHaveBeenCalled();
+    expect(mocks.invalidateBusiness).not.toHaveBeenCalled();
+    expect(mocks.invalidateUser).not.toHaveBeenCalled();
+  });
+
+  it('keeps catalog routes, including the order catalog, invalidating', () => {
+    expect(isNonCatalogRequest('/api/v1/businesses/products/product-1')).toBe(false);
+    expect(isNonCatalogRequest('/api/v1/businesses/business-1/categories')).toBe(false);
+    expect(isNonCatalogRequest('/api/v1/businesses/mine/order-catalog')).toBe(false);
+    expect(isNonCatalogRequest('/api/v1/businesses/ordering-hours/public-menu')).toBe(false);
+    expect(isNonCatalogRequest('/api/v1/businesses/business-1/orders/restaurant?x=1')).toBe(true);
   });
 });

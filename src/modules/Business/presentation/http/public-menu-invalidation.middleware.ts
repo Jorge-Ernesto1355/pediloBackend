@@ -14,9 +14,28 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 // en todas, y así no se acumulan listeners `finish` (MaxListenersExceededWarning) ni consultas.
 const registeredResponses = new WeakSet<object>();
 
+// Rutas que nunca cambian el menú público ni el armado del menú. Pasan por este middleware solo
+// porque comparten el prefijo `/api/v1/businesses`; se descartan sin consultar la base: crear un
+// pedido o moverlo de etapa no debe buscar el negocio, invalidar la caché ni rearmar el catálogo
+// (con la base lejos, eso competía con la cocina por las conexiones en plena hora pico).
+const NON_CATALOG_RESOURCES = new Set(['orders', 'tables']);
+
+/** ¿La ruta es de pedidos o mesas? (`/businesses/orders/…` o `/businesses/:id/orders/…`) */
+export function isNonCatalogRequest(originalUrl: string): boolean {
+  const segments = (originalUrl.split('?')[0] ?? '').split('/').filter(Boolean);
+  const apiIndex = segments.indexOf('businesses');
+  if (apiIndex < 0) return false;
+  const [first, second] = segments.slice(apiIndex + 1);
+  return (
+    (first !== undefined && NON_CATALOG_RESOURCES.has(first)) ||
+    (second !== undefined && NON_CATALOG_RESOURCES.has(second))
+  );
+}
+
 /** Invalidates only catalog-affecting routers after their database response succeeds. */
 export const invalidatePublicMenuAfterSuccess: RequestHandler = (request, response, next) => {
   if (!MUTATING_METHODS.has(request.method)) return next();
+  if (isNonCatalogRequest(request.originalUrl)) return next();
   if (registeredResponses.has(response)) return next();
   registeredResponses.add(response);
   // Resolve before the mutation as well so deletes can still invalidate a business

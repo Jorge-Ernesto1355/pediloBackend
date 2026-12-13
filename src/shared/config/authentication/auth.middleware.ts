@@ -12,6 +12,13 @@ export class AuthMiddleware {
     response: Response,
     next: NextFunction,
   ): Promise<void> => {
+    // Varios routers comparten `/api/v1/businesses` y algunos montan `requireAuth` con `use`:
+    // una misma petición lo cruzaba dos veces y leía la sesión dos veces. Si ya se validó en
+    // esta petición (solo este middleware asigna `request.user`), no se repite.
+    if (request.user) {
+      next();
+      return;
+    }
     const measureOrderStatus = request.method === 'PATCH' && request.path.endsWith('/status');
     const authStartedAt = measureOrderStatus ? performance.now() : 0;
     const recordAuthTiming = () => {
