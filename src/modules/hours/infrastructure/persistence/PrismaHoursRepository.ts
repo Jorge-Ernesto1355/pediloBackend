@@ -14,6 +14,7 @@ const scheduleSelect = {
 
 const businessSelect = {
   id: true,
+  publicMenuEnabled: true,
   settings: { select: { timezone: true } },
   businessSchedule: { select: scheduleSelect },
 } satisfies Prisma.BusinessSelect;
@@ -23,6 +24,7 @@ type BusinessRow = Prisma.BusinessGetPayload<{ select: typeof businessSelect }>;
 function toStored(row: BusinessRow): StoredHours {
   return {
     businessId: row.id,
+    publicMenuEnabled: row.publicMenuEnabled,
     timezone: row.settings?.timezone || DEFAULT_TIMEZONE,
     schedule: row.businessSchedule,
   };
@@ -106,6 +108,13 @@ export class PrismaHoursRepository implements HoursRepository {
       days: [],
       openTime: '09:00',
       closeTime: '18:00',
+    });
+  }
+
+  async setPublicMenuEnabled(businessId: string, enabled: boolean): Promise<void> {
+    await this.prisma.business.update({
+      where: { id: businessId },
+      data: { publicMenuEnabled: enabled },
     });
   }
 }

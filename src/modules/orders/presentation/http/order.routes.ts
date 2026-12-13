@@ -24,6 +24,8 @@ import {
 import { OrderTrackingController } from './OrderTrackingController.js';
 import { PrismaOrderRepository } from '../../infrastructure/persistence/PrismaOrderRepository.js';
 import { OrderController } from './OrderController.js';
+import { requireAcceptingOrders } from './requireAcceptingOrders.js';
+import { orderingHoursService } from '@/modules/hours/presentation/http/hours.routes.js';
 const repository = new PrismaOrderRepository(prisma);
 const controller = new OrderController(
   new CreateOrder(repository),
@@ -41,7 +43,11 @@ const requireAuth = createRequireAuth(authProvider);
 export const publicOrderRouter = Router();
 // Public checkout must never depend on a restaurant session. Keep it in a
 // separate router so authenticated middleware cannot accidentally cover it.
-publicOrderRouter.post('/:businessId/orders', controller.create);
+publicOrderRouter.post(
+  '/:businessId/orders',
+  requireAcceptingOrders((businessId) => orderingHoursService.statusFor(businessId)),
+  controller.create,
+);
 
 /**
  * Público, montado en /api/v1/public: el cliente sigue su solicitud con la llave que recibió

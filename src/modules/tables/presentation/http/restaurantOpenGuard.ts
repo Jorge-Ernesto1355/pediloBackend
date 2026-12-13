@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import type { OrderingHoursView } from '@/modules/hours/application/useCases/hoursUseCases.js';
+import { toOrderingDTO } from '@/modules/hours/presentation/http/orderingDTO.js';
 
 /**
  * Escrituras públicas de mesa que SÍ se permiten con el restaurante cerrado: abrir la página
@@ -25,19 +26,6 @@ export function requirementFor(method: string, path: string): 'none' | 'orders' 
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'none';
   if (ALLOWED_WHEN_CLOSED.some((pattern) => pattern.test(path))) return 'none';
   return NEW_ORDER.test(path) ? 'orders' : 'open';
-}
-
-export function toOrderingDTO(view: OrderingHoursView | null) {
-  if (!view) return null;
-  return {
-    acceptingOrders: view.status.acceptingOrders,
-    open: view.status.open,
-    reason: view.status.reason,
-    message: view.message,
-    closesAt: view.status.closesAt?.toISOString() ?? null,
-    ordersUntil: view.status.ordersUntil?.toISOString() ?? null,
-    nextOpenAt: view.status.nextOpenAt?.toISOString() ?? null,
-  };
 }
 
 /**
@@ -79,7 +67,7 @@ export function requireRestaurantOpen(deps: {
               (view.status.open
                 ? 'Ya no estamos recibiendo pedidos por hoy.'
                 : 'Cerrado por ahora.'),
-            details: { nextOpenAt: view.status.nextOpenAt?.toISOString() ?? null },
+            details: { nextOpenAt: toOrderingDTO(view)?.nextOpenAt ?? null },
           },
         });
       })

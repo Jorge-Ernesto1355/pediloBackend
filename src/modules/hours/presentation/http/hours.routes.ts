@@ -8,10 +8,13 @@ import {
   GetOrderingHours,
   OrderingHoursService,
   ReopenOrdering,
+  SetPublicMenuEnabled,
   UpdateOrderingHours,
 } from '../../application/useCases/hoursUseCases.js';
 import { PrismaHoursRepository } from '../../infrastructure/persistence/PrismaHoursRepository.js';
 import { HoursController } from './HoursController.js';
+import { PublicOrderingController } from './PublicOrderingController.js';
+import { loyaltyRateLimit, byIp } from '@/modules/loyalty/presentation/http/loyaltyRateLimit.js';
 
 const repository = new PrismaHoursRepository(prisma);
 const controller = new HoursController({
@@ -19,6 +22,7 @@ const controller = new HoursController({
   update: new UpdateOrderingHours(repository),
   closeNow: new CloseOrderingNow(repository),
   reopen: new ReopenOrdering(repository),
+  setPublicMenu: new SetPublicMenuEnabled(repository),
 });
 const requireAuth = createRequireAuth(authProvider);
 
@@ -32,3 +36,17 @@ hoursRouter.get('/ordering-hours', requireAuth, controller.get);
 hoursRouter.put('/ordering-hours', requireAuth, controller.update);
 hoursRouter.post('/ordering-hours/close-now', requireAuth, controller.closeNow);
 hoursRouter.post('/ordering-hours/reopen', requireAuth, controller.reopen);
+// Switch del menú público (junto a "Copiar enlace"): { enabled: boolean }.
+hoursRouter.put('/ordering-hours/public-menu', requireAuth, controller.setPublicMenu);
+
+/**
+ * Público, montado en /api/v1/public: el menú consulta si el restaurante acepta pedidos ahora.
+ * Nunca se cachea: el catálogo público sí lo está, así que el estado vive aparte.
+ */
+const publicOrdering = new PublicOrderingController(orderingHoursService);
+export const publicOrderingRouter = Router();
+publicOrderingRouter.get(
+  '/businesses/:businessId/ordering',
+  loyaltyRateLimit(120, 60_000, byIp),
+  publicOrdering.show,
+);

@@ -53,7 +53,7 @@ import {
   loyaltyRouter,
   publicLoyaltyRouter,
 } from './modules/loyalty/presentation/http/loyalty.routes.js';
-import { hoursRouter } from './modules/hours/presentation/http/hours.routes.js';
+import { hoursRouter, publicOrderingRouter } from './modules/hours/presentation/http/hours.routes.js';
 import {
   publicTablesRouter,
   tablesRouter,
@@ -140,6 +140,7 @@ export function createApp() {
   app.use('/api/v1/public', publicFeedbackRouter);
   app.use('/api/v1/public', publicTablesRouter);
   app.use('/api/v1/public', publicBusinessRouter);
+  app.use('/api/v1/public', publicOrderingRouter);
   app.use('/api/v1/dashboard', salesRouter);
   app.use('/api/v1/dashboard', achievementsRouter);
   app.use('/api/v1/analytics', analyticsRouter);

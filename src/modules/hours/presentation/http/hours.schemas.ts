@@ -13,6 +13,8 @@ const week = z
 
 const { min, max } = HOURS_LIMITS.lastOrderMinutes;
 
+export const publicMenuSchema = z.object({ enabled: z.boolean() }).strict();
+
 export const orderingHoursSchema = z
   .object({
     week,

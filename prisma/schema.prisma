@@ -120,25 +120,28 @@ enum BusinessRole {
 }
 
 model Business {
-  id              String  @id @default(cuid())
-  name            String
-  slug            String  @unique
+  id                String  @id @default(cuid())
+  name              String
+  slug              String  @unique
   /// Veces que el negocio cambió su URL (máximo MAX_SLUG_CHANGES): cada URL anterior queda
   /// apartada para él, así que sin tope una cuenta podría acaparar URLs.
-  slugChangeCount Int     @default(0)
+  slugChangeCount   Int     @default(0)
   /// Configuración inicial: solo los pasos opcionales que no se deducen de los datos
   /// ({ review?: 'done' | 'skipped', share?: 'done' | 'skipped' }). WhatsApp y menú se leen
   /// de BusinessSettings y Product, así nunca se piden dos veces.
-  setupProgress   Json    @default("{}")
-  qrCodeToken     String  @unique @default(cuid())
-  description     String?
-  logoUrl         String?
-  logoBlurUrl     String?
-  coverUrl        String?
-  coverBlurUrl    String?
-  ubication       String?
-  scheduleId      String?
-  ubicationMapsId String?
+  setupProgress     Json    @default("{}")
+  /// Switch junto a "Copiar enlace": false = el menú público se puede ver pero no acepta
+  /// pedidos, hasta que el dueño lo vuelva a encender. No toca el horario ni los pedidos en mesa.
+  publicMenuEnabled Boolean @default(true)
+  qrCodeToken       String  @unique @default(cuid())
+  description       String?
+  logoUrl           String?
+  logoBlurUrl       String?
+  coverUrl          String?
+  coverBlurUrl      String?
+  ubication         String?
+  scheduleId        String?
+  ubicationMapsId   String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

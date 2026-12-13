@@ -96,6 +96,11 @@ export type OrderingHoursView = {
   status: OrderingStatus;
   /** Aviso para el comensal cuando no se aceptan pedidos (null si sí se aceptan). */
   message: string | null;
+  /**
+   * Switch del menú público. No cambia `status` (que también usan las mesas): el menú público
+   * lo aplica aparte (ver toPublicMenuOrderingDTO).
+   */
+  publicMenuEnabled: boolean;
 };
 
 function view(stored: StoredHours, now: Date): OrderingHoursView {
@@ -109,6 +114,7 @@ function view(stored: StoredHours, now: Date): OrderingHoursView {
     closedUntil: status.reason === 'MANUAL_CLOSED' ? config.closedUntil : null,
     status,
     message: status.acceptingOrders ? null : closedMessage(status, now, config.timezone),
+    publicMenuEnabled: stored.publicMenuEnabled,
   };
 }
 
@@ -183,6 +189,20 @@ export class ReopenOrdering {
       isClosed: false,
       closedUntil: null,
     });
+    return view(await ownerHours(this.repository, ownerUserId), this.clock());
+  }
+}
+
+/** Switch del menú público: apagado se puede ver el menú pero no pedir desde él. */
+export class SetPublicMenuEnabled {
+  constructor(
+    private readonly repository: HoursRepository,
+    private readonly clock: Clock = systemClock,
+  ) {}
+
+  async execute(ownerUserId: string, enabled: boolean): Promise<OrderingHoursView> {
+    const stored = await ownerHours(this.repository, ownerUserId);
+    await this.repository.setPublicMenuEnabled(stored.businessId, enabled);
     return view(await ownerHours(this.repository, ownerUserId), this.clock());
   }
 }

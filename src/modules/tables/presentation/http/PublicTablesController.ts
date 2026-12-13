@@ -31,7 +31,7 @@ import {
   qrTokenParamsSchema,
 } from './tables.schemas.js';
 import { noStore, sendError, sendValidationError } from './tablesHttp.js';
-import { toOrderingDTO } from './restaurantOpenGuard.js';
+import { toOrderingDTO } from '@/modules/hours/presentation/http/orderingDTO.js';
 
 export interface PublicTableUseCases {
   getTable: GetPublicTable;

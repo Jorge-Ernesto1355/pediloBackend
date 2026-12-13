@@ -10,6 +10,8 @@ const NEXT_OPEN = new Date('2026-11-25T16:00:00.000Z');
 
 function view(status: Partial<OrderingStatus>, message: string | null = null): OrderingHoursView {
   return {
+    // El switch del menú público no cuenta para las mesas.
+    publicMenuEnabled: false,
     timezone: 'America/Mazatlan',
     week: null,
     lastOrderMinutes: 0,

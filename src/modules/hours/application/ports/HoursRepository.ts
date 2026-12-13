@@ -12,6 +12,8 @@ export type StoredSchedule = {
 
 export type StoredHours = {
   businessId: string;
+  /** Switch del menú público (Business.publicMenuEnabled). No afecta los pedidos en mesa. */
+  publicMenuEnabled: boolean;
   /** Zona horaria del restaurante (BusinessSettings.timezone). */
   timezone: string;
   /** null = el negocio no tiene horario guardado. */
@@ -38,4 +40,5 @@ export interface HoursRepository {
     businessId: string,
     input: { isClosed: boolean; closedUntil: Date | null },
   ): Promise<void>;
+  setPublicMenuEnabled(businessId: string, enabled: boolean): Promise<void>;
 }

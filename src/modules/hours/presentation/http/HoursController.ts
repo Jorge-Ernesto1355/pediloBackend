@@ -6,15 +6,17 @@ import type {
   GetOrderingHours,
   OrderingHoursView,
   ReopenOrdering,
+  SetPublicMenuEnabled,
   UpdateOrderingHours,
 } from '../../application/useCases/hoursUseCases.js';
-import { orderingHoursSchema } from './hours.schemas.js';
+import { orderingHoursSchema, publicMenuSchema } from './hours.schemas.js';
 
 export interface HoursUseCases {
   get: GetOrderingHours;
   update: UpdateOrderingHours;
   closeNow: CloseOrderingNow;
   reopen: ReopenOrdering;
+  setPublicMenu: SetPublicMenuEnabled;
 }
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -35,6 +37,7 @@ export function toHoursDTO(view: OrderingHoursView) {
       nextOpenAt: iso(view.status.nextOpenAt),
     },
     message: view.message,
+    publicMenuEnabled: view.publicMenuEnabled,
   };
 }
 
@@ -96,6 +99,20 @@ export class HoursController {
   reopen = (request: Request, response: Response): void => {
     this.useCases.reopen
       .execute(request.user!.id)
+      .then((view) => response.json({ hours: toHoursDTO(view) }))
+      .catch((error: unknown) => sendError(response, error));
+  };
+
+  setPublicMenu = (request: Request, response: Response): void => {
+    const body = publicMenuSchema.safeParse(request.body);
+    if (!body.success) {
+      response.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'Indica si el menú público está activo.' },
+      });
+      return;
+    }
+    this.useCases.setPublicMenu
+      .execute(request.user!.id, body.data.enabled)
       .then((view) => response.json({ hours: toHoursDTO(view) }))
       .catch((error: unknown) => sendError(response, error));
   };
