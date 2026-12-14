@@ -21,7 +21,15 @@ type RequestMetrics = {
   statements: number;
   statementMs: number;
   overlapped: boolean;
+  /**
+   * Con QUERY_METRICS_SQL=true: cada sentencia (recortada) y su duración. Con
+   * QUERY_METRICS_SQL=full: la sentencia completa y sus parámetros, para correr EXPLAIN ANALYZE.
+   */
+  sql?: string[];
 };
+
+const recordSql = process.env.QUERY_METRICS_SQL === 'true' || process.env.QUERY_METRICS_SQL === 'full';
+const fullSql = process.env.QUERY_METRICS_SQL === 'full';
 
 const storage = new AsyncLocalStorage<RequestMetrics>();
 const active = new Set<RequestMetrics>();
@@ -39,6 +47,12 @@ export function instrumentPrisma(client: PrismaClient): PrismaClient {
       for (const metrics of active) {
         metrics.statements += 1;
         metrics.statementMs += event.duration;
+        if (recordSql)
+          (metrics.sql ??= []).push(
+            fullSql
+              ? `${event.duration}ms ${event.query}\n-- params: ${event.params}`
+              : `${event.duration}ms ${event.query.slice(0, 220)}`,
+          );
       }
     } else {
       for (const metrics of active) metrics.overlapped = true;
@@ -97,6 +111,7 @@ export const queryMetricsMiddleware: RequestHandler = (request, response, next) 
       bytes: Number(response.getHeader('content-length') ?? 0) || null,
       encoding: response.getHeader('content-encoding') ?? null,
       overlapped: metrics.overlapped,
+      ...(metrics.sql ? { sql: metrics.sql } : {}),
     });
     if (process.env.QUERY_METRICS_FILE) appendFileSync(process.env.QUERY_METRICS_FILE, `${line}\n`);
     else console.log(line);
