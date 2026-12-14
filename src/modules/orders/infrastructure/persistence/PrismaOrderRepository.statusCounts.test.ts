@@ -20,29 +20,60 @@ function repositoryWith(counts: {
   return new PrismaOrderRepository(prisma);
 }
 
+type Row = { status: string; tableSessionId: string | null };
+
+/** `groupBy` de Prisma sobre un arreglo de pedidos (solo lo que usa `statusCounts`). */
+function fakeGroupBy(rows: Row[]) {
+  return vi.fn(async (args: { by: (keyof Row)[]; where: { tableSessionId?: unknown } }) => {
+    const scoped = args.where.tableSessionId ? rows.filter((row) => row.tableSessionId) : rows;
+    const groups = new Map<string, Row & { _count: { _all: number } }>();
+    for (const row of scoped) {
+      const key = args.by.map((field) => row[field]).join('|');
+      const group = groups.get(key) ?? { ...row, _count: { _all: 0 } };
+      group._count._all += 1;
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  });
+}
+
 describe('order status counts', () => {
-  it('counts every status plus ALL without grouping tables', async () => {
-    const count = vi.fn().mockResolvedValue(3);
-    const groupBy = vi.fn();
+  const rows: Row[] = [
+    { status: 'PENDING', tableSessionId: null },
+    { status: 'PENDING', tableSessionId: null },
+    { status: 'PENDING', tableSessionId: 'mesa-a' },
+    { status: 'PENDING', tableSessionId: 'mesa-a' },
+    { status: 'PENDING', tableSessionId: 'mesa-b' },
+    { status: 'READY', tableSessionId: 'mesa-a' },
+    { status: 'DELIVERED', tableSessionId: 'mesa-c' },
+    { status: 'DELIVERED', tableSessionId: 'mesa-c' },
+  ];
+
+  it('counts every status plus ALL without grouping tables, in one query', async () => {
+    const count = vi.fn();
+    const groupBy = fakeGroupBy(rows);
     const result = await repositoryWith({ count, groupBy }).statusCounts('user-1', {
       businessId: 'business-1',
     });
-    expect(result).toMatchObject({ PENDING: 3, REJECTED: 3, ALL: 3 });
-    expect(count).toHaveBeenCalledTimes(9);
-    expect(groupBy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ PENDING: 5, READY: 1, DELIVERED: 2, REJECTED: 0, ALL: 8 });
+    expect(groupBy).toHaveBeenCalledTimes(1);
+    expect(count).not.toHaveBeenCalled();
   });
 
   it('counts cards (table accounts + loose orders) when tables are grouped', async () => {
-    const count = vi.fn().mockResolvedValue(2);
-    const groupBy = vi.fn().mockResolvedValue([{ tableSessionId: 'a' }, { tableSessionId: 'b' }]);
-    const result = await repositoryWith({ count, groupBy }).statusCounts('user-1', {
+    const groupBy = fakeGroupBy(rows);
+    const result = await repositoryWith({ count: vi.fn(), groupBy }).statusCounts('user-1', {
       businessId: 'business-1',
       groupTables: true,
     });
-    // PENDING agrupa: 2 cuentas + 2 sueltos. DELIVERED no agrupa: cuenta pedidos.
+    // PENDING: cuentas a y b + 2 sueltos. DELIVERED no agrupa: cuenta pedidos. Una cuenta con
+    // rondas en varios estados cuenta una vez en ALL: a, b, c + 2 sueltos.
     expect(result.PENDING).toBe(4);
-    expect(result.ALL).toBe(4);
+    expect(result.READY).toBe(1);
     expect(result.DELIVERED).toBe(2);
+    expect(result.REJECTED).toBe(0);
+    expect(result.ALL).toBe(5);
+    expect(groupBy).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a business that is not the owner’s', async () => {

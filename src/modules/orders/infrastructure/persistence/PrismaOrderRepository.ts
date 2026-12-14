@@ -1116,25 +1116,37 @@ export class PrismaOrderRepository implements OrderRepository {
 
   async statusCounts(ownerUserId: string, input: OrderStatusCountsDTO) {
     const where = await this.listWhere(ownerUserId, input);
-    const count = async (status: OrderStatus | undefined) => {
-      const scoped = status ? { ...where, status } : where;
-      if (!input.groupTables || !isGroupableStatus(status))
-        return this.prisma.order.count({ where: scoped });
-      // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
-      const [sessions, loose] = await Promise.all([
-        this.prisma.order.groupBy({
-          by: ['tableSessionId'],
-          where: { ...scoped, tableSessionId: { not: null } },
-        }),
-        this.prisma.order.count({ where: { ...scoped, tableSessionId: null } }),
-      ]);
-      return sessions.length + loose;
+    // Dos consultas agrupadas en lugar de una (o dos) por estado: pedidos por estado y, con mesas
+    // agrupadas, las cuentas de mesa de cada estado.
+    const [byStatus, tableGroups] = await Promise.all([
+      this.prisma.order.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      input.groupTables
+        ? this.prisma.order.groupBy({
+            by: ['status', 'tableSessionId'],
+            where: { ...where, tableSessionId: { not: null } },
+            _count: { _all: true },
+          })
+        : [],
+    ]);
+    const orders = new Map(byStatus.map((group) => [group.status, group._count._all]));
+    const totalOrders = byStatus.reduce((sum, group) => sum + group._count._all, 0);
+    // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
+    const cards = (status: OrderStatus | undefined) => {
+      const groups = tableGroups.filter((group) => status === undefined || group.status === status);
+      const sessions = new Set(groups.map((group) => group.tableSessionId)).size;
+      const tableOrders = groups.reduce((sum, group) => sum + group._count._all, 0);
+      const ordersInStatus = status === undefined ? totalOrders : (orders.get(status) ?? 0);
+      return sessions + ordersInStatus - tableOrders;
     };
-    const entries = await Promise.all(
-      [...ORDER_STATUS_VALUES, undefined].map(
-        async (status) => [status ?? 'ALL', await count(status)] as const,
-      ),
-    );
+    const entries = [...ORDER_STATUS_VALUES, undefined].map((status) => {
+      const count =
+        input.groupTables && isGroupableStatus(status)
+          ? cards(status)
+          : status === undefined
+            ? totalOrders
+            : (orders.get(status) ?? 0);
+      return [status ?? 'ALL', count] as const;
+    });
     return Object.fromEntries(entries) as Record<OrderStatus | 'ALL', number>;
   }
 
