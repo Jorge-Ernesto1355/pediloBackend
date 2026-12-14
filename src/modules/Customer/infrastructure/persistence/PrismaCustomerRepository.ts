@@ -59,7 +59,7 @@ export class PrismaCustomerRepository implements CustomerRepository {
           }
         : {}),
     };
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.customer.findMany({
         where,
         include: customerFinancialsInclude,
@@ -125,7 +125,7 @@ export class PrismaCustomerRepository implements CustomerRepository {
     });
     if (!customer) return null;
     const where = { customerId, businessId: customer.businessId };
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.order.findMany({
         where,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

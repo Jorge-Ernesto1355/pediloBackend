@@ -1163,7 +1163,7 @@ export class PrismaOrderRepository implements OrderRepository {
       isGroupableStatus(input.status)
     )
       return this.listGroupedByTable(input, where);
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.order.findMany({
         where,
         // Cocina trabaja en orden de llegada: si hay más pedidos que el límite, primero los
