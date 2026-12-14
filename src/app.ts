@@ -67,6 +67,9 @@ import {
   feedbackRouter,
   publicFeedbackRouter,
 } from './modules/feedback/presentation/http/feedback.routes.js';
+
+export const CORS_PREFLIGHT_MAX_AGE_SECONDS = 600;
+
 export function createApp() {
   const app = express();
   // Render terminates TLS in its load balancer and forwards the client address.
@@ -82,6 +85,9 @@ export function createApp() {
     cors({
       origin: trustedOrigins,
       credentials: true,
+      // El navegador guarda el permiso previo (OPTIONS) 10 minutos. Sin esto Chrome lo guarda
+      // 5 segundos, y casi cada POST/PATCH del panel y del checkout pagaba un viaje extra.
+      maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS,
     }),
   );
   app.use(helmet());
