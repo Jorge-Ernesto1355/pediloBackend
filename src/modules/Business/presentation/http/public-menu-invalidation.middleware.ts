@@ -18,9 +18,11 @@ const registeredResponses = new WeakSet<object>();
 // porque comparten el prefijo `/api/v1/businesses`; se descartan sin consultar la base: crear un
 // pedido o moverlo de etapa no debe buscar el negocio, invalidar la caché ni rearmar el catálogo
 // (con la base lejos, eso competía con la cocina por las conexiones en plena hora pico).
-const NON_CATALOG_RESOURCES = new Set(['orders', 'tables']);
+// Los clientes y sus cupones personales tampoco forman parte del menú público: el resumen del
+// cupón en el checkout es un POST anónimo y no debe rearmar el catálogo en cada teléfono escrito.
+const NON_CATALOG_RESOURCES = new Set(['orders', 'tables', 'customers', 'customer-discount']);
 
-/** ¿La ruta es de pedidos o mesas? (`/businesses/orders/…` o `/businesses/:id/orders/…`) */
+/** ¿La ruta es de pedidos, mesas o clientes? (`/businesses/orders/…` o `/businesses/:id/orders/…`) */
 export function isNonCatalogRequest(originalUrl: string): boolean {
   const segments = (originalUrl.split('?')[0] ?? '').split('/').filter(Boolean);
   const apiIndex = segments.indexOf('businesses');

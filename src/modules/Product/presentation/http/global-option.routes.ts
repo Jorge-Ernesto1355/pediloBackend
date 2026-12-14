@@ -50,9 +50,12 @@ function serializeSummary(group: { id: string; businessId: string; name: string;
 
 export const globalOptionRouter = Router();
 const requireAuth = createRequireAuth(authProvider);
-// This middleware needs request.user to resolve the business and invalidate its public catalog.
-globalOptionRouter.use(requireAuth);
-globalOptionRouter.use(invalidatePublicMenuAfterSuccess);
+// Este router comparte el prefijo `/api/v1/businesses` con muchos otros: con `use` sin ruta,
+// la sesión se exigía también a las rutas montadas después, y el resumen del cupón en el checkout
+// público respondía 401. Ahora solo aplica a sus propias rutas. La invalidación necesita
+// request.user para encontrar el negocio y limpiar su menú público.
+const ownPaths = ['/global-option-groups', '/products/:productId/global-option-groups'];
+globalOptionRouter.use(ownPaths, requireAuth, invalidatePublicMenuAfterSuccess);
 
 async function businessFor(userId: string) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { businessId: true } });
