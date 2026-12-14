@@ -69,6 +69,7 @@ import { packagingApplies, packagingFee, packagingUnitPrice } from '../../domain
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
+  loadInventorySettings,
   consumeStockForOrder,
   returnStockForOrder,
 } from '@/modules/inventory/infrastructure/persistence/stockLedger.js';
@@ -81,6 +82,7 @@ import {
   orderCreateRetryDelayMs,
 } from './transientDbError.js';
 import { orderedIds } from './orderedIds.js';
+import { saveOrderCustomer } from './orderCustomer.js';
 import { DeliveryDestinationInvalidError } from '@/modules/delivery/domain/errors/DeliveryErrors.js';
 import { loadDeliverySettings } from '@/modules/delivery/infrastructure/persistence/PrismaDeliverySettingsRepository.js';
 import { OFFER_TTL_MS } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -298,7 +300,7 @@ export class PrismaOrderRepository implements OrderRepository {
     // mesa, premios) sigue dentro de la transacción. Postgres lee con READ COMMITTED: dentro o
     // fuera de la transacción estas lecturas ven lo mismo.
     const now = new Date();
-    const [existing, business, products, menuDiscounts, customerBefore] = await Promise.all([
+    const [existing, business, products, menuDiscounts, inventorySettings] = await Promise.all([
       idempotencyKey
         ? this.prisma.order.findUnique({
             where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
@@ -333,14 +335,9 @@ export class PrismaOrderRepository implements OrderRepository {
             include: { products: true, categories: true, menus: true },
           })
         : [],
-      // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
-      // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
-      input.customer.phone
-        ? this.prisma.customer.findUnique({
-            where: { businessId_phone: { businessId, phone: input.customer.phone } },
-            select: { id: true },
-          })
-        : null,
+      // Bloqueo por inventario (solo pedidos del menú público): la configuración se lee aquí,
+      // junto con lo demás, y no como una consulta más dentro de la transacción.
+      source === 'PUBLIC' ? loadInventorySettings(this.prisma, businessId) : null,
       authorize?.(),
     ]);
     if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
@@ -551,6 +548,7 @@ export class PrismaOrderRepository implements OrderRepository {
                   (removed) => removed.ingredientId,
                 ),
               })),
+              inventorySettings ?? undefined,
             );
           const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);
           if (source === 'PUBLIC' && !input.acceptPriceChange) {
@@ -588,13 +586,12 @@ export class PrismaOrderRepository implements OrderRepository {
             where: { businessId },
             _max: { orderNumber: true },
           });
+          // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
+          // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
           const savedCustomer = input.customer.phone
-            ? await tx.customer.upsert({
-                where: {
-                  businessId_phone: { businessId, phone: input.customer.phone },
-                },
-                create: { businessId, name: input.customer.name, phone: input.customer.phone },
-                update: {},
+            ? await saveOrderCustomer(tx, businessId, {
+                name: input.customer.name,
+                phone: input.customer.phone,
               })
             : null;
           if (source === 'PUBLIC' && savedCustomer?.isDisabled) throw new CustomerDisabledError();
@@ -827,7 +824,7 @@ export class PrismaOrderRepository implements OrderRepository {
           }
           // Cliente nuevo con programa activo: recibe su tarjeta y la llave para guardarla.
           let loyaltyCardToken: string | null = null;
-          if (source === 'PUBLIC' && savedCustomer && !customerBefore) {
+          if (source === 'PUBLIC' && savedCustomer?.created) {
             const program = await loadProgramRow(tx, businessId);
             if (program?.enabled) {
               const card = await ensureCardInTx(tx, businessId, savedCustomer.id);

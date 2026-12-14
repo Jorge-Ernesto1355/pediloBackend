@@ -393,8 +393,10 @@ export async function assertStockAvailable(
   tx: Tx,
   businessId: string,
   lines: OrderedLine[],
+  /** Ya leída por quien llama (en paralelo con otras lecturas); si no, se lee aquí. */
+  preloadedSettings?: InventorySettingsValues,
 ): Promise<void> {
-  const settings = await loadInventorySettings(tx, businessId);
+  const settings = preloadedSettings ?? (await loadInventorySettings(tx, businessId));
   if (settings.blockMode === 'NONE') return;
   const requirements = aggregateRequirements(lines, await loadRecipeBook(tx, businessId, lines));
   if (requirements.size === 0) return;

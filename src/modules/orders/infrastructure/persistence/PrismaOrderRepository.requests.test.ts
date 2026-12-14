@@ -57,11 +57,11 @@ function creationPrisma(row: ReturnType<typeof orderRow>) {
     orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-    customer: { upsert: vi.fn() },
   };
   const prisma = {
     business: tx.business,
     product: tx.product,
+    inventorySettings: tx.inventorySettings,
     $transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) =>
       callback(tx),
     ),

@@ -98,11 +98,11 @@ describe('PrismaOrderRepository customer identity', () => {
       orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
       orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      customer: { upsert: vi.fn() },
     };
     const prisma = {
       business: tx.business,
       product: tx.product,
+      inventorySettings: tx.inventorySettings,
       $transaction: vi.fn(async (callback: (transaction: typeof tx) => Promise<unknown>) => {
         const result = await callback(tx);
         sequence.push('commit');
@@ -180,18 +180,9 @@ describe('PrismaOrderRepository customer identity', () => {
       },
       orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      customer: {
-        // El cliente ya existía (no recibe llave de tarjeta de lealtad).
-        findUnique: vi.fn().mockResolvedValue({ id: 'customer-1' }),
-        upsert: vi.fn().mockResolvedValue({
-          id: 'customer-1',
-          businessId: 'business-1',
-          name: 'Nombre original',
-          phone: '6691234567',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }),
-      },
+      // El cliente ya existía (no recibe llave de tarjeta de lealtad): una sola sentencia lo
+      // crea o lo devuelve tal cual.
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'customer-1', isDisabled: false, created: false }]),
       customerDiscount: {
         updateMany: vi
           .fn()
@@ -208,7 +199,7 @@ describe('PrismaOrderRepository customer identity', () => {
     const prisma = {
       business: tx.business,
       product: tx.product,
-      customer: tx.customer,
+      inventorySettings: tx.inventorySettings,
       $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
       order: { findUnique: vi.fn().mockResolvedValue(row) },
     } as unknown as PrismaClient;
@@ -218,11 +209,12 @@ describe('PrismaOrderRepository customer identity', () => {
       items: [{ productId: 'product-1', quantity: 1 }],
     });
 
-    expect(tx.customer.upsert).toHaveBeenCalledWith({
-      where: { businessId_phone: { businessId: 'business-1', phone: '6691234567' } },
-      create: { businessId: 'business-1', name: 'Nombre del pedido', phone: '6691234567' },
-      update: {},
-    });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const [sql, ...values] = tx.$queryRaw.mock.calls[0]!;
+    expect((sql as TemplateStringsArray).join('?')).toContain('ON CONFLICT ("businessId", "phone") DO NOTHING');
+    expect(values).toEqual(
+      expect.arrayContaining(['business-1', 'Nombre del pedido', '6691234567']),
+    );
     expect(tx.order.create.mock.calls[0]?.[0].data.source).toBe('PUBLIC');
     expect(tx.order.create.mock.calls[0]?.[0].data).toMatchObject({
       subtotal: 100,
@@ -272,7 +264,7 @@ describe('PrismaOrderRepository customer identity', () => {
       },
       orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      customer: { upsert: vi.fn() },
+      $queryRaw: vi.fn(),
     };
     const prisma = {
       business: tx.business,
@@ -295,7 +287,7 @@ describe('PrismaOrderRepository customer identity', () => {
       customerPhone: null,
       total: 200,
     });
-    expect(tx.customer.upsert).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(tx.order.create.mock.calls[0]?.[0].data).toMatchObject({
       source: 'RESTAURANT',
       customerId: undefined,

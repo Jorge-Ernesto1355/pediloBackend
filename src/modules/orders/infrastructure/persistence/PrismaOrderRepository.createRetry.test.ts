@@ -85,13 +85,13 @@ function createPrisma(failures: unknown[], existingByKey: ReturnType<typeof orde
     },
     orderItem: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-    customer: { upsert: vi.fn() },
   };
   const pending = [...failures];
   const prisma = {
     // Lo que solo se lee va fuera de la transacción.
     business: tx.business,
     product: tx.product,
+    inventorySettings: tx.inventorySettings,
     user: { findUnique: vi.fn().mockResolvedValue({ businessId: 'business-1' }) },
     $transaction: vi.fn((callback: (transaction: typeof tx) => unknown) => {
       const failure = pending.shift();
