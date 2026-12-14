@@ -23,11 +23,15 @@ export class PrismaBusinessSettingsRepository implements BusinessSettingsReposit
 
   async getOrCreateByUserId(userId: string): Promise<BusinessSettings> {
     const businessId = await this.getBusinessId(userId);
-    const row = await this.prisma.businessSettings.upsert({
-      where: { businessId },
-      create: { businessId, ...DEFAULT_BUSINESS_SETTINGS },
-      update: {},
-    });
+    // Casi siempre ya existe: una lectura. `upsert` con `update: {}` la resolvía Prisma como una
+    // transacción de tres lecturas seguidas; solo se usa cuando todavía no hay configuración.
+    const row =
+      (await this.prisma.businessSettings.findUnique({ where: { businessId } })) ??
+      (await this.prisma.businessSettings.upsert({
+        where: { businessId },
+        create: { businessId, ...DEFAULT_BUSINESS_SETTINGS },
+        update: {},
+      }));
     return toBusinessSettings(row);
   }
 
