@@ -1714,6 +1714,27 @@ export class PrismaOrderRepository implements OrderRepository {
         await tx.orderItem.deleteMany({
           where: { orderId, ...(retainedIds.length ? { id: { notIn: retainedIds } } : {}) },
         });
+        // Opciones e ingredientes quitados de los renglones que se conservan: se reemplazan en
+        // una sola pasada para todo el pedido (antes eran 2 a 4 consultas por renglón).
+        const retained = builtItems.flatMap((item) => (item.id ? [{ ...item, id: item.id }] : []));
+        if (retained.length) {
+          await tx.orderItemOption.deleteMany({ where: { orderItemId: { in: retainedIds } } });
+          const options = retained.flatMap((item) =>
+            item.options.map((option) => ({ orderItemId: item.id, ...option })),
+          );
+          if (options.length) await tx.orderItemOption.createMany({ data: options });
+          // Un renglón editado sin `removedIngredients` conserva los que ya tenía.
+          const withRemoved = retained.filter((item) => item.removedIngredients);
+          if (withRemoved.length) {
+            await tx.orderItemRemovedIngredient.deleteMany({
+              where: { orderItemId: { in: withRemoved.map((item) => item.id) } },
+            });
+            const removed = withRemoved.flatMap((item) =>
+              (item.removedIngredients ?? []).map((entry) => ({ orderItemId: item.id, ...entry })),
+            );
+            if (removed.length) await tx.orderItemRemovedIngredient.createMany({ data: removed });
+          }
+        }
         for (const item of builtItems) {
           const data = {
             productId: item.productId,
@@ -1733,19 +1754,6 @@ export class PrismaOrderRepository implements OrderRepository {
               where: { id: item.id },
               data: { ...data, ...(item.notes !== undefined ? { notes: item.notes } : {}) },
             });
-            await tx.orderItemOption.deleteMany({ where: { orderItemId: item.id } });
-            await tx.orderItemOption.createMany({
-              data: item.options.map((option) => ({ orderItemId: item.id!, ...option })),
-            });
-            if (item.removedIngredients) {
-              await tx.orderItemRemovedIngredient.deleteMany({ where: { orderItemId: item.id } });
-              await tx.orderItemRemovedIngredient.createMany({
-                data: item.removedIngredients.map((removed) => ({
-                  orderItemId: item.id!,
-                  ...removed,
-                })),
-              });
-            }
           } else {
             await tx.orderItem.create({
               data: {

@@ -176,6 +176,37 @@ describe('PrismaOrderRepository removed ingredients', () => {
       ]);
     });
 
+    it('replaces options and removed ingredients of all kept lines in one pass', async () => {
+      const existing = orderRow([{ ingredientId: 'onion', name: 'Cebolla' }]);
+      existing.items.push({ ...existing.items[0]!, id: 'item-2', removedIngredients: [] });
+      const { tx, prisma } = createUpdatePrisma(existing);
+
+      await new PrismaOrderRepository(prisma).update('user-1', 'order-1', {
+        expectedVersion: 1,
+        items: [
+          { id: 'item-1', productId: 'taco', quantity: 2, removedIngredientIds: ['beef'] },
+          { id: 'item-2', productId: 'taco', quantity: 1 },
+        ],
+      });
+
+      // Una consulta por tabla para todo el pedido, no una por renglón.
+      expect(tx.orderItemOption.deleteMany).toHaveBeenCalledTimes(1);
+      expect(tx.orderItemOption.deleteMany).toHaveBeenCalledWith({
+        where: { orderItemId: { in: ['item-1', 'item-2'] } },
+      });
+      // Sin opciones elegidas no se inserta nada.
+      expect(tx.orderItemOption.createMany).not.toHaveBeenCalled();
+      // Solo el renglón que mandó ingredientes quitados los reemplaza; el otro conserva los suyos.
+      expect(tx.orderItemRemovedIngredient.deleteMany).toHaveBeenCalledTimes(1);
+      expect(tx.orderItemRemovedIngredient.deleteMany).toHaveBeenCalledWith({
+        where: { orderItemId: { in: ['item-1'] } },
+      });
+      expect(tx.orderItemRemovedIngredient.createMany).toHaveBeenCalledWith({
+        data: [{ orderItemId: 'item-1', ingredientId: 'beef', name: 'Carne asada' }],
+      });
+      expect(tx.orderItem.update).toHaveBeenCalledTimes(2);
+    });
+
     it('replaces the removed ingredients of a line when the edit sends them', async () => {
       const existing = orderRow([{ ingredientId: 'onion', name: 'Cebolla' }]);
       const { tx, prisma } = createUpdatePrisma(existing);
@@ -186,7 +217,7 @@ describe('PrismaOrderRepository removed ingredients', () => {
       });
 
       expect(tx.orderItemRemovedIngredient.deleteMany).toHaveBeenCalledWith({
-        where: { orderItemId: 'item-1' },
+        where: { orderItemId: { in: ['item-1'] } },
       });
       expect(tx.orderItemRemovedIngredient.createMany).toHaveBeenCalledWith({
         data: [{ orderItemId: 'item-1', ingredientId: 'beef', name: 'Carne asada' }],
