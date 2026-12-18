@@ -18,9 +18,10 @@ import type { MenuImage, MenuImageReader } from '../../application/ports/MenuIma
 /** Fijo a propósito: la key del escáner solo se usa con este modelo. */
 export const MENU_SCAN_MODEL = 'claude-haiku-5-5';
 
-const REQUEST_TIMEOUT_MS = 90_000;
-// Margen extra para los ingredientes de cada producto (antes 20k solo con descripciones).
-const MAX_OUTPUT_TOKENS = 28_000;
+// Hasta 7 páginas por lectura: más texto que leer y que escribir.
+const REQUEST_TIMEOUT_MS = 120_000;
+// Margen para ingredientes y combos de cada producto en menús de hasta 7 páginas.
+const MAX_OUTPUT_TOKENS = 40_000;
 const RETRY_DELAY_MS = 1_500;
 
 export const MENU_READING_INSTRUCTIONS = `You transcribe photos of printed restaurant menus (mostly from Mexico and Latin America) into structured data.
@@ -46,6 +47,22 @@ Rules:
   - appliesTo: the category names (written exactly as in categories) whose products can take these extras, when the menu says so ("Extras para tus hamburguesas") or the extras are printed inside that section. Use an empty list when the menu does not say.
   - Side dishes, drinks and desserts that can be ordered on their own are products, not extras ("Orden de papas $45" is a product).
   - If there are no extras, use an empty list.
+- Combos: a combo is one product that bundles several other products for a single price. It stays in categories as a normal product with its own name, description and price, and also gets isCombo true, comboItems and comboChoices. Set isCombo true when any of these is true:
+  - It is printed under a heading such as "Combos", "Paquetes", "Promociones", "Promos", "Menú del día", "Comida corrida" or "Para compartir".
+  - Its name says "Combo", "Paquete", "Promo", "Kit", "Duo" or "Trio", or it is numbered like "Combo 1".
+  - Its description lists other things that are sold as products on this menu, joined with "+", "y", "con", "incluye" or commas ("Hamburguesa clásica + papas + refresco", "Incluye 3 tacos y agua fresca").
+  A dish that just comes with a side ("Milanesa con arroz y ensalada") is not a combo unless the side items are sold as separate products on the menu or the menu calls it a combo/paquete.
+- comboItems: each item the combo includes, in order. Rules:
+  - name: when the item is sold as a product on this menu, write that product's name exactly as you wrote it in categories ("papas" -> "Papas a la francesa" if that is the product). If it is not on the menu, write the item as printed.
+  - quantity: how many of that item the combo includes ("3 tacos" -> 3, "2 refrescos" -> 2); 1 when no number is printed.
+  - When the customer chooses one of several items ("refresco o agua", "papas a la francesa o gajo"), do not list it here: it goes in comboChoices.
+  - Do not list sizes, prices, or words like "combo" as items.
+  - If isCombo is false, comboItems is an empty list. A combo's ingredients is an empty list.
+- comboChoices: each choice the customer makes inside the combo ("Hamburguesa + papas a la francesa o gajo + refresco" -> one choice). Rules:
+  - name: a short label for what is chosen, at most 30 characters, in the menu's language ("Papas", "Bebida", "Elige tu salsa").
+  - options: the items to choose from, 2 to 5, in order. Use the product's exact name from categories when it is sold on this menu ("gajo" -> "Papas gajo" if that is the product); otherwise write the option as printed.
+  - At most 5 choices per combo. An item that is always included is never also an option.
+  - If the combo has nothing to choose, or isCombo is false, comboChoices is an empty list.
 - Ignore addresses, phone numbers, opening hours, social media, slogans and promotions that have no product and price.
 - The photos can be different pages of the same menu or overlapping shots of the same page: list each product only once, in reading order.
 - If the photos do not show a menu, set isMenu to false and return an empty categories list.`;
@@ -92,8 +109,39 @@ export const MENU_RESPONSE_SCHEMA = {
                     additionalProperties: false,
                   },
                 },
+                isCombo: { type: 'boolean' },
+                comboItems: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { name: { type: 'string' }, quantity: { type: 'integer' } },
+                    required: ['name', 'quantity'],
+                    additionalProperties: false,
+                  },
+                },
+                comboChoices: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                      options: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['name', 'options'],
+                    additionalProperties: false,
+                  },
+                },
               },
-              required: ['name', 'description', 'price', 'variants', 'ingredients'],
+              required: [
+                'name',
+                'description',
+                'price',
+                'variants',
+                'ingredients',
+                'isCombo',
+                'comboItems',
+                'comboChoices',
+              ],
               additionalProperties: false,
             },
           },
@@ -160,6 +208,23 @@ const extractionSchema = z.object({
                   z.object({
                     name: z.string().nullish().default(null),
                     unit: z.string().nullish().default(null),
+                  }),
+                )
+                .nullish()
+                .default([])
+                .catch([]),
+              // Si estos campos vienen mal, se pierde el combo, no el producto.
+              isCombo: z.boolean().nullish().default(false).catch(false),
+              comboItems: z
+                .array(z.object({ name: z.string().nullish().default(null), quantity: numberLike }))
+                .nullish()
+                .default([])
+                .catch([]),
+              comboChoices: z
+                .array(
+                  z.object({
+                    name: z.string().nullish().default(null),
+                    options: z.array(z.string().nullish().default(null)).nullish().default([]),
                   }),
                 )
                 .nullish()

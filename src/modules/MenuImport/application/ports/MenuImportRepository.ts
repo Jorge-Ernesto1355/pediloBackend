@@ -61,6 +61,28 @@ export type MenuImportExtraGroupResult = {
   products: string[];
 };
 
+/**
+ * Un producto enviado que se guarda como combo, con los productos que incluye (posiciones del
+ * cuerpo enviado). Solo se arma si el producto se crea en este guardado: uno que ya existía no
+ * se convierte en combo.
+ */
+export type ImportComboInput = {
+  product: ProductRef;
+  items: Array<{ product: ProductRef; quantity: number }>;
+  /** El cliente elige una opción de cada grupo. Opcional: un cliente anterior no lo manda. */
+  optionGroups?: Array<{ name: string; products: ProductRef[] }>;
+};
+
+export type MenuImportComboResult = {
+  name: string;
+  /** `created`: se guardó como combo; `existing`: ya existía con ese nombre y no se cambió. */
+  status: 'created' | 'existing';
+  /** Lo que incluye, p. ej. "2× Taco al pastor". */
+  products: string[];
+  /** Lo que el cliente elige, p. ej. "Papas: Papas a la francesa o Papas gajo". */
+  options: string[];
+};
+
 export type ImportCategoryInput = {
   /** Categoría existente del menú a la que se agregan los productos; `null` para crear una. */
   existingCategoryId: string | null;
@@ -95,6 +117,7 @@ export type MenuImportResult = {
   /** Productos a los que se les ligaron ingredientes propios. */
   productRecipes: Array<{ product: string; ingredients: string[] }>;
   extraGroups: MenuImportExtraGroupResult[];
+  combos: MenuImportComboResult[];
 };
 
 export interface MenuImportRepository {
@@ -117,5 +140,6 @@ export interface MenuImportRepository {
     ingredients: ImportIngredientInput[],
     recipes: ImportRecipeInput[],
     extraGroups?: ImportExtraGroupInput[],
+    combos?: ImportComboInput[],
   ): Promise<MenuImportResult>;
 }

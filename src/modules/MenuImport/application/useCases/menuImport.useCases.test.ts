@@ -141,7 +141,7 @@ describe('ImportMenuDraft', () => {
     const result = await new ImportMenuDraft(repo).execute(scope, categories);
 
     expect(repo.assertMenuAccess).toHaveBeenCalledWith(scope);
-    expect(repo.importCategories).toHaveBeenCalledWith(scope, categories, [], [], []);
+    expect(repo.importCategories).toHaveBeenCalledWith(scope, categories, [], [], [], []);
     expect(result.createdProducts).toBe(2);
   });
 });

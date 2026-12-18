@@ -1,9 +1,10 @@
-import { Prisma, type PrismaClient } from '@prisma/client';
+import { Prisma, ProductType, type PrismaClient } from '@prisma/client';
 import {
   MenuImportAccessDeniedError,
   MenuImportBusinessNotFoundError,
   MenuImportCategoryNotFoundError,
   MenuImportCategoryRejectedError,
+  MenuImportComboInvalidError,
   MenuImportExtraGroupInvalidError,
   MenuImportExtraGroupsLimitError,
   MenuImportInvalidItemsError,
@@ -19,6 +20,7 @@ import {
 } from '../../domain/MenuDraft.js';
 import type {
   ImportCategoryInput,
+  ImportComboInput,
   ImportExtraGroupInput,
   ImportIngredientInput,
   ImportRecipeInput,
@@ -95,6 +97,7 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
     ingredients: ImportIngredientInput[] = [],
     recipes: ImportRecipeInput[] = [],
     extraGroups: ImportExtraGroupInput[] = [],
+    combos: ImportComboInput[] = [],
   ): Promise<MenuImportResult> {
     return this.prisma.$transaction(
       async (transaction) => {
@@ -108,8 +111,16 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
           recipes: [],
           productRecipes: [],
           extraGroups: [],
+          combos: [],
         };
+        // Los combos se crean ya con su tipo: así nunca quedan como producto normal a medias.
+        const comboRefs = new Set(
+          combos.map((combo) => `${combo.product.categoryIndex}:${combo.product.productIndex}`),
+        );
+        // Productos creados en este guardado (los que ya existían no se convierten en combo).
+        const createdRefs = new Set<string>();
         const linksProducts =
+          combos.length > 0 ||
           recipes.length > 0 ||
           extraGroups.some((group) => group.products.length > 0) ||
           categories.some((category) =>
@@ -171,7 +182,7 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
             existingProducts.reduce((max, product) => Math.max(max, product.sortOrder), -1) + 1;
           const rows: Prisma.ProductCreateManyInput[] = [];
           const skippedNames: string[] = [];
-          for (const product of input.products) {
+          for (const [productIndex, product] of input.products.entries()) {
             const key = comparisonKey(product.name);
             if (takenNames.has(key)) {
               result.skippedProducts += 1;
@@ -179,6 +190,8 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
               continue;
             }
             takenNames.add(key);
+            const ref = `${categoryIndex}:${productIndex}`;
+            createdRefs.add(ref);
             rows.push({
               businessId,
               categoryId,
@@ -186,6 +199,7 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
               description: product.description,
               price: product.price,
               sortOrder: nextProductOrder++,
+              ...(comboRefs.has(ref) ? { type: ProductType.COMBO } : {}),
             });
           }
           if (rows.length > 0) {
@@ -221,6 +235,7 @@ export class PrismaMenuImportRepository implements MenuImportRepository {
           productIds,
         );
         result.extraGroups = await addExtraGroups(transaction, businessId, extraGroups, productIds);
+        result.combos = await addCombos(transaction, businessId, combos, productIds, createdRefs);
         return result;
       },
       // Un menú grande son decenas de consultas: más margen que los 5 s por defecto.
@@ -549,6 +564,119 @@ async function addExtraGroups(
       products: targets.map((product) => product.name),
     });
   }
+  return results;
+}
+
+/**
+ * Liga a cada combo los productos que incluye, con su cantidad. Va después de crear todos los
+ * productos, en la misma transacción. Un combo cuyo producto ya existía (mismo nombre en la
+ * categoría) no se toca: se reporta como `existing`.
+ */
+async function addCombos(
+  transaction: Prisma.TransactionClient,
+  businessId: string,
+  combos: ImportComboInput[],
+  productIds: Array<Array<{ id: string; name: string } | undefined>>,
+  createdRefs: Set<string>,
+): Promise<MenuImportResult['combos']> {
+  if (combos.length === 0) return [];
+  const resolved = combos.map((combo, comboIndex) => {
+    const product = productIds[combo.product.categoryIndex]?.[combo.product.productIndex];
+    const items = combo.items.map((item) => ({
+      product: productIds[item.product.categoryIndex]?.[item.product.productIndex],
+      quantity: item.quantity,
+    }));
+    const groups = (combo.optionGroups ?? []).map((group) => ({
+      name: group.name,
+      products: group.products.map((ref) => productIds[ref.categoryIndex]?.[ref.productIndex]),
+    }));
+    if (
+      !product ||
+      items.some((item) => !item.product) ||
+      groups.some((group) => group.products.some((choice) => !choice))
+    )
+      throw new MenuImportComboInvalidError(comboIndex);
+    return {
+      comboIndex,
+      product,
+      created: createdRefs.has(`${combo.product.categoryIndex}:${combo.product.productIndex}`),
+      items: items as Array<{ product: { id: string; name: string }; quantity: number }>,
+      groups: groups as Array<{ name: string; products: Array<{ id: string; name: string }> }>,
+    };
+  });
+
+  // Lo incluido y las opciones deben ser productos normales: uno que ya existía puede ser combo.
+  const itemIds = [
+    ...new Set(
+      resolved.flatMap((combo) => [
+        ...combo.items.map((item) => item.product.id),
+        ...combo.groups.flatMap((group) => group.products.map((choice) => choice.id)),
+      ]),
+    ),
+  ];
+  const regular = new Set(
+    (
+      await transaction.product.findMany({
+        where: { id: { in: itemIds }, businessId, type: ProductType.PRODUCT },
+        select: { id: true },
+      })
+    ).map((product) => product.id),
+  );
+
+  const rows: Prisma.ComboIncludedProductCreateManyInput[] = [];
+  const results: MenuImportResult['combos'] = [];
+  for (const combo of resolved) {
+    const ids = [
+      ...combo.items.map((item) => item.product.id),
+      ...combo.groups.flatMap((group) => group.products.map((choice) => choice.id)),
+    ];
+    // Dos posiciones con el mismo nombre apuntan al mismo producto: no puede repetirse, ni ser
+    // incluido y opción a la vez.
+    if (
+      ids.some((id) => !regular.has(id) || id === combo.product.id) ||
+      new Set(ids).size !== ids.length
+    )
+      throw new MenuImportComboInvalidError(combo.comboIndex);
+    const products = combo.items.map((item) =>
+      item.quantity > 1 ? `${item.quantity}× ${item.product.name}` : item.product.name,
+    );
+    const options = combo.groups.map(
+      (group) => `${group.name}: ${group.products.map((choice) => choice.name).join(' o ')}`,
+    );
+    if (!combo.created) {
+      results.push({ name: combo.product.name, status: 'existing', products, options });
+      continue;
+    }
+    for (const [sortOrder, group] of combo.groups.entries()) {
+      await transaction.comboOptionGroup.create({
+        data: {
+          businessId,
+          comboProductId: combo.product.id,
+          name: group.name,
+          minSelections: 1,
+          maxSelections: 1,
+          sortOrder,
+          products: {
+            create: group.products.map((choice, choiceOrder) => ({
+              productId: choice.id,
+              sortOrder: choiceOrder,
+            })),
+          },
+        },
+      });
+    }
+    combo.items.forEach((item, sortOrder) =>
+      rows.push({
+        businessId,
+        comboProductId: combo.product.id,
+        productId: item.product.id,
+        quantity: item.quantity,
+        sortOrder,
+      }),
+    );
+    results.push({ name: combo.product.name, status: 'created', products, options });
+  }
+  if (rows.length > 0) await transaction.comboIncludedProduct.createMany({ data: rows });
   return results;
 }
 

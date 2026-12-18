@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  comboIssueIndex,
   extraGroupIssueIndex,
   importMenuDraftSchema,
   recipeIssueIndex,
@@ -190,6 +191,109 @@ describe('importMenuDraftSchema extras', () => {
       });
       expect(result.success).toBe(false);
       if (!result.success) expect(extraGroupIssueIndex(result.error.issues)).toBe(1);
+    }
+  });
+});
+
+describe('combos in the import body', () => {
+  const ref = (productIndex: number) => ({ categoryIndex: 0, productIndex });
+  const body = (combos: unknown) => ({
+    categories: [
+      {
+        name: 'Combos',
+        products: [
+          { name: 'Combo 1', price: 120 },
+          { name: 'Combo 2', price: 150 },
+          { name: 'Hamburguesa', price: 80 },
+          { name: 'Papas', price: 40 },
+        ],
+      },
+    ],
+    combos,
+  });
+
+  it('accepts combos with the products they include', () => {
+    const parsed = importMenuDraftSchema.parse(
+      body([
+        {
+          product: ref(0),
+          items: [
+            { product: ref(2), quantity: 2 },
+            { product: ref(3), quantity: 1 },
+          ],
+        },
+      ]),
+    );
+    expect(parsed.combos).toHaveLength(1);
+    expect(parsed.combos[0]?.optionGroups).toEqual([]);
+    const withOptions = importMenuDraftSchema.parse(
+      body([
+        {
+          product: ref(0),
+          items: [{ product: ref(2), quantity: 1 }],
+          optionGroups: [{ name: 'Papas', products: [ref(3), ref(1)] }],
+        },
+      ]),
+    );
+    expect(withOptions.combos[0]?.optionGroups).toHaveLength(1);
+    expect(importMenuDraftSchema.parse(body(undefined)).combos).toEqual([]);
+  });
+
+  it('rejects a combo that includes itself, another combo, a repeated product or nothing', () => {
+    const invalid = [
+      [{ product: ref(0), items: [{ product: ref(0), quantity: 1 }] }],
+      [
+        { product: ref(0), items: [{ product: ref(1), quantity: 1 }] },
+        { product: ref(1), items: [{ product: ref(2), quantity: 1 }] },
+      ],
+      [
+        {
+          product: ref(0),
+          items: [
+            { product: ref(2), quantity: 1 },
+            { product: ref(2), quantity: 1 },
+          ],
+        },
+      ],
+      [{ product: ref(0), items: [] }],
+      [{ product: ref(0), items: [{ product: ref(2), quantity: 11 }] }],
+      // Un producto incluido no puede ser también opción.
+      [
+        {
+          product: ref(0),
+          items: [{ product: ref(2), quantity: 1 }],
+          optionGroups: [{ name: 'Papas', products: [ref(2), ref(3)] }],
+        },
+      ],
+      // Un grupo necesita al menos dos opciones y un nombre de hasta 30 caracteres.
+      [
+        {
+          product: ref(0),
+          items: [{ product: ref(2), quantity: 1 }],
+          optionGroups: [{ name: 'Papas', products: [ref(3)] }],
+        },
+      ],
+      [
+        {
+          product: ref(0),
+          items: [{ product: ref(2), quantity: 1 }],
+          optionGroups: [{ name: 'x'.repeat(31), products: [ref(3), ref(1)] }],
+        },
+      ],
+      // Una opción no puede ser otro combo.
+      [
+        {
+          product: ref(0),
+          items: [{ product: ref(2), quantity: 1 }],
+          optionGroups: [{ name: 'Elige', products: [ref(1), ref(3)] }],
+        },
+        { product: ref(1), items: [{ product: ref(3), quantity: 1 }] },
+      ],
+    ];
+    for (const combos of invalid) {
+      const result = importMenuDraftSchema.safeParse(body(combos));
+      expect(result.success).toBe(false);
+      if (!result.success) expect(comboIssueIndex(result.error.issues)).not.toBeNull();
     }
   });
 });
