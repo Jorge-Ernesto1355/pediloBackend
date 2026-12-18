@@ -1,5 +1,6 @@
 import type {
   ImportCategoryInput,
+  ImportComboInput,
   ImportExtraGroupInput,
   ImportIngredientInput,
   ImportRecipeInput,
@@ -18,8 +19,16 @@ export class ImportMenuDraft {
     ingredients: ImportIngredientInput[] = [],
     recipes: ImportRecipeInput[] = [],
     extraGroups: ImportExtraGroupInput[] = [],
+    combos: ImportComboInput[] = [],
   ): Promise<MenuImportResult> {
     await this.repository.assertMenuAccess(scope);
-    return this.repository.importCategories(scope, categories, ingredients, recipes, extraGroups);
+    return this.repository.importCategories(
+      scope,
+      categories,
+      ingredients,
+      recipes,
+      extraGroups,
+      combos,
+    );
   }
 }

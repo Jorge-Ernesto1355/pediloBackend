@@ -28,7 +28,7 @@ export class PrismaAccountRepository implements AccountRepository {
 
     const since = user.createdAt;
     const [customersCount, ordersCount, revenue] = user.businessId
-      ? await this.prisma.$transaction([
+      ? await Promise.all([
           this.prisma.customer.count({
             where: { businessId: user.businessId, createdAt: { gte: since } },
           }),

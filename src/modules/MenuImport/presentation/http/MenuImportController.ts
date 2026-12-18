@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { ZodError } from 'zod';
 import { isSupportedImageFile } from '@/shared/validation/image-file.js';
 import {
+  MenuImportComboInvalidError,
   MenuImportError,
   MenuImportExtraGroupInvalidError,
   MenuImportInvalidItemsError,
@@ -11,6 +12,7 @@ import type { MenuImage } from '../../application/ports/MenuImageReader.js';
 import type { ScanMenuImages } from '../../application/useCases/ScanMenuImages.js';
 import type { ImportMenuDraft } from '../../application/useCases/ImportMenuDraft.js';
 import {
+  comboIssueIndex,
   extraGroupIssueIndex,
   importMenuDraftSchema,
   menuImportParamsSchema,
@@ -77,6 +79,13 @@ export class MenuImportController {
           new MenuImportExtraGroupInvalidError(extraGroupIndex),
           () => undefined,
         );
+      const comboIndex = comboIssueIndex(body.error.issues);
+      if (comboIndex !== null)
+        return this.handleError(
+          response,
+          new MenuImportComboInvalidError(comboIndex),
+          () => undefined,
+        );
       const issues = toImportIssues(body.error.issues);
       if (!issues) return badRequest(response, body.error);
       return this.handleError(response, new MenuImportInvalidItemsError(issues), () => undefined);
@@ -98,6 +107,7 @@ export class MenuImportController {
         body.data.ingredients,
         body.data.recipes,
         body.data.extraGroups,
+        body.data.combos,
       )
       .then((result) => response.status(201).json({ result }))
       .catch((error: unknown) => this.handleError(response, error, next));

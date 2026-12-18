@@ -184,7 +184,7 @@ export class PrismaLoyaltyRepository implements LoyaltyRepository {
         : {}),
       ...(query.filter === 'reward' ? { rewards: { some: availableRewardWhere(now) } } : {}),
     };
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.loyaltyCard.findMany({
         where,
         orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
@@ -224,7 +224,7 @@ export class PrismaLoyaltyRepository implements LoyaltyRepository {
 
   async summary(businessId: string, now: Date): Promise<LoyaltySummary> {
     const timezone = await businessTimezone(this.prisma, businessId);
-    const [activeCards, stampsThisWeek, pendingRewards] = await this.prisma.$transaction([
+    const [activeCards, stampsThisWeek, pendingRewards] = await Promise.all([
       this.prisma.loyaltyCard.count({
         where: { businessId, OR: [{ stampsCount: { gt: 0 } }, { cyclesCompleted: { gt: 0 } }] },
       }),

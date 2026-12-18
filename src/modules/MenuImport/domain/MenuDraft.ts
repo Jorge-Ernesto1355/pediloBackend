@@ -18,6 +18,14 @@ import {
   type ExistingGlobalOptionGroup,
   type RawExtraGroup,
 } from './ExtraGroups.js';
+import {
+  buildCombos,
+  type ComboCandidate,
+  type DraftCombo,
+  type RawComboChoice,
+  type RawComboContents,
+  type RawComboItem,
+} from './ComboSuggestions.js';
 
 // Mismos límites que el formulario de producto/categoría del panel.
 export const MENU_IMPORT_LIMITS = {
@@ -47,6 +55,12 @@ export type RawMenuProduct = {
   variants?: RawMenuVariant[] | null;
   /** Ingredientes que la descripción nombra; sin preparaciones como "gratinado" o "envuelto en". */
   ingredients?: RawMenuIngredient[] | null;
+  /** El producto agrupa otros productos del menú por un solo precio. */
+  isCombo?: boolean | null;
+  /** Lo que incluye el combo ("Papas", 1), con el nombre del producto del menú si lo hay. */
+  comboItems?: RawComboItem[] | null;
+  /** Lo que el cliente elige dentro del combo ("Papas": francesa o gajo). */
+  comboChoices?: RawComboChoice[] | null;
 };
 
 export type RawMenuCategory = { name: string | null; products: RawMenuProduct[] | null };
@@ -95,6 +109,8 @@ export type MenuDraft = {
   recipes: DraftRecipe[];
   /** Extras detectados: se guardan como grupos de opciones globales. */
   extraGroups: DraftExtraGroup[];
+  /** Productos del borrador que parecen combos y qué otros productos incluyen. */
+  combos: DraftCombo[];
   warnings: MenuDraftWarning[];
 };
 
@@ -111,6 +127,7 @@ export function buildMenuDraft(
     existingCategories.map((category) => [comparisonKey(category.name), category]),
   );
   const units: SuggestedUnits = new Map();
+  const comboCandidates: ComboCandidate[] = [];
   const categories: DraftCategory[] = [];
   const categoriesByKey = new Map<string, DraftCategory>();
 
@@ -129,7 +146,9 @@ export function buildMenuDraft(
       categoriesByKey.set(key, category);
       categories.push(category);
     }
-    for (const product of expandProducts(rawCategory.products ?? [], units)) {
+    for (const product of expandProducts(rawCategory.products ?? [], units, (name, contents) =>
+      comboCandidates.push({ categoryKey: key, productName: name, ...contents }),
+    )) {
       addProduct(category, product);
     }
   }
@@ -143,7 +162,8 @@ export function buildMenuDraft(
     warnings.push('MISSING_PRICES');
   const recipes = suggestRecipes(limited, existingTemplates);
   const extraGroups = buildExtraGroups(raw.extras, limited, existingExtraGroups);
-  return { categories: limited, ingredients, recipes, extraGroups, warnings };
+  const combos = buildCombos(comboCandidates, limited);
+  return { categories: limited, ingredients, recipes, extraGroups, combos, warnings };
 }
 
 /**
@@ -211,14 +231,26 @@ export function countDraftProducts(draft: MenuDraft): number {
   return draft.categories.reduce((total, category) => total + category.products.length, 0);
 }
 
-/** Un producto con varios tamaños ("Chico $30 / Grande $45") se vuelve un producto por tamaño. */
-function expandProducts(products: RawMenuProduct[], units: SuggestedUnits): DraftProduct[] {
+/**
+ * Un producto con varios tamaños ("Chico $30 / Grande $45") se vuelve un producto por tamaño.
+ * Cada combo (y cada tamaño de un combo) se avisa a `onCombo` con el nombre que queda.
+ */
+function expandProducts(
+  products: RawMenuProduct[],
+  units: SuggestedUnits,
+  onCombo: (name: string, contents: RawComboContents) => void,
+): DraftProduct[] {
   const result: DraftProduct[] = [];
   for (const product of products) {
     const name = cleanText(product.name, MENU_IMPORT_LIMITS.productName);
     if (!name) continue;
     const description = cleanText(product.description, MENU_IMPORT_LIMITS.productDescription);
-    const ingredients = cleanIngredients(product.ingredients, units);
+    const combo: RawComboContents | null = product.isCombo
+      ? { items: product.comboItems ?? [], choices: product.comboChoices ?? [] }
+      : null;
+    const isCombo = combo !== null && (combo.items.length > 0 || combo.choices.length > 0);
+    // Un combo se arma con productos, no con ingredientes propios.
+    const ingredients = isCombo ? [] : cleanIngredients(product.ingredients, units);
     const variants = (product.variants ?? []).filter(
       (variant) => cleanText(variant.label, 40) !== null || normalizePrice(variant.price) !== null,
     );
@@ -226,8 +258,12 @@ function expandProducts(products: RawMenuProduct[], units: SuggestedUnits): Draf
     if (variants.length >= 2) {
       for (const variant of variants) {
         const label = cleanText(variant.label, 40);
+        const variantName = label
+          ? truncate(`${name} (${label})`, MENU_IMPORT_LIMITS.productName)
+          : name;
+        if (isCombo) onCombo(variantName, combo!);
         result.push({
-          name: label ? truncate(`${name} (${label})`, MENU_IMPORT_LIMITS.productName) : name,
+          name: variantName,
           description,
           price: normalizePrice(variant.price) ?? normalizePrice(product.price),
           ingredients: [...ingredients],
@@ -236,6 +272,7 @@ function expandProducts(products: RawMenuProduct[], units: SuggestedUnits): Draf
       continue;
     }
 
+    if (isCombo) onCombo(name, combo!);
     result.push({
       name,
       description,

@@ -7,6 +7,7 @@ import type { CreateOrderDTO } from '../../application/dto/OrderDTO.js';
 // Inventory has its own tests; here the stock ledger must not touch the mocked transaction.
 vi.mock('@/modules/inventory/infrastructure/persistence/stockLedger.js', () => ({
   assertStockAvailable: vi.fn().mockResolvedValue(undefined),
+  loadInventorySettings: vi.fn().mockResolvedValue(null),
   consumeStockForOrder: vi.fn().mockResolvedValue([]),
 }));
 
@@ -45,6 +46,7 @@ function deliveryRow(enabled = true) {
 function setup({ enabled = true } = {}) {
   const now = new Date('2026-11-22T18:00:00.000Z');
   const tx = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     business: {
       findUnique: vi.fn(async (args: { select?: { settings?: unknown } }) =>
         args.select?.settings ? deliveryRow(enabled) : { id: 'business-1' },
@@ -71,7 +73,6 @@ function setup({ enabled = true } = {}) {
     orderItemOption: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     orderItemRemovedIngredient: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     orderStatusHistory: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-    customer: { upsert: vi.fn() },
   };
   const loadedRow = {
     id: 'order-1',

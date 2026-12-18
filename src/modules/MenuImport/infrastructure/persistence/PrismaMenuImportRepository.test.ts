@@ -477,3 +477,183 @@ describe('PrismaMenuImportRepository extras', () => {
     });
   });
 });
+
+describe('PrismaMenuImportRepository combos', () => {
+  function withCombos(existingNames: string[] = []) {
+    const { prisma, transaction } = fakePrisma([]);
+    const extended = Object.assign(transaction, {
+      comboIncludedProduct: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
+      comboOptionGroup: { create: vi.fn().mockResolvedValue({ id: 'group-1' }) },
+    });
+    const saved = [
+      { id: 'combo-1', name: 'Combo 1' },
+      { id: 'burger', name: 'Hamburguesa' },
+      { id: 'fries', name: 'Papas' },
+    ];
+    transaction.product.findMany
+      // Productos que ya tenía la categoría.
+      .mockResolvedValueOnce(existingNames.map((name, sortOrder) => ({ name, sortOrder })))
+      // Productos guardados de la categoría, para resolver posiciones.
+      .mockResolvedValueOnce(saved)
+      // Cuáles de los incluidos son productos normales.
+      .mockResolvedValueOnce([{ id: 'burger' }, { id: 'fries' }]);
+    return { prisma, transaction: extended };
+  }
+  const categories = [
+    {
+      existingCategoryId: 'category-1',
+      name: 'Tacos',
+      products: [
+        { name: 'Combo 1', description: null, price: 120 },
+        { name: 'Hamburguesa', description: null, price: 80 },
+        { name: 'Papas', description: null, price: 40 },
+      ],
+    },
+  ];
+  const combo = {
+    product: { categoryIndex: 0, productIndex: 0 },
+    items: [
+      { product: { categoryIndex: 0, productIndex: 1 }, quantity: 2 },
+      { product: { categoryIndex: 0, productIndex: 2 }, quantity: 1 },
+    ],
+  };
+
+  it('creates the combo product as a combo and links what it includes', async () => {
+    const { prisma, transaction } = withCombos();
+    const result = await new PrismaMenuImportRepository(prisma).importCategories(
+      scope,
+      categories,
+      [],
+      [],
+      [],
+      [combo],
+    );
+
+    const rows = transaction.product.createMany.mock.calls[0]?.[0]?.data;
+    expect(rows[0]).toEqual(expect.objectContaining({ name: 'Combo 1', type: 'COMBO' }));
+    expect(rows[1]).not.toHaveProperty('type');
+    expect(transaction.comboIncludedProduct.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          businessId: 'business-1',
+          comboProductId: 'combo-1',
+          productId: 'burger',
+          quantity: 2,
+          sortOrder: 0,
+        },
+        {
+          businessId: 'business-1',
+          comboProductId: 'combo-1',
+          productId: 'fries',
+          quantity: 1,
+          sortOrder: 1,
+        },
+      ],
+    });
+    expect(transaction.comboOptionGroup.create).not.toHaveBeenCalled();
+    expect(result.combos).toEqual([
+      { name: 'Combo 1', status: 'created', products: ['2× Hamburguesa', 'Papas'], options: [] },
+    ]);
+  });
+
+  it('creates the option groups the customer chooses from', async () => {
+    const { prisma, transaction } = withCombos();
+    transaction.product.findMany.mockReset();
+    const saved = [
+      { id: 'combo-1', name: 'Combo 1' },
+      { id: 'burger', name: 'Hamburguesa' },
+      { id: 'fries', name: 'Papas' },
+      { id: 'wedges', name: 'Papas gajo' },
+    ];
+    transaction.product.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce([{ id: 'burger' }, { id: 'fries' }, { id: 'wedges' }]);
+    const result = await new PrismaMenuImportRepository(prisma).importCategories(
+      scope,
+      [
+        {
+          ...categories[0]!,
+          products: [
+            ...categories[0]!.products,
+            { name: 'Papas gajo', description: null, price: 45 },
+          ],
+        },
+      ],
+      [],
+      [],
+      [],
+      [
+        {
+          product: { categoryIndex: 0, productIndex: 0 },
+          items: [{ product: { categoryIndex: 0, productIndex: 1 }, quantity: 1 }],
+          optionGroups: [
+            {
+              name: 'Papas',
+              products: [
+                { categoryIndex: 0, productIndex: 2 },
+                { categoryIndex: 0, productIndex: 3 },
+              ],
+            },
+          ],
+        },
+      ],
+    );
+
+    expect(transaction.comboOptionGroup.create).toHaveBeenCalledWith({
+      data: {
+        businessId: 'business-1',
+        comboProductId: 'combo-1',
+        name: 'Papas',
+        minSelections: 1,
+        maxSelections: 1,
+        sortOrder: 0,
+        products: {
+          create: [
+            { productId: 'fries', sortOrder: 0 },
+            { productId: 'wedges', sortOrder: 1 },
+          ],
+        },
+      },
+    });
+    expect(result.combos[0]?.options).toEqual(['Papas: Papas o Papas gajo']);
+  });
+
+  it('leaves a combo that already existed untouched', async () => {
+    const { prisma, transaction } = withCombos(['Combo 1']);
+    const result = await new PrismaMenuImportRepository(prisma).importCategories(
+      scope,
+      categories,
+      [],
+      [],
+      [],
+      [combo],
+    );
+
+    expect(transaction.comboIncludedProduct.createMany).not.toHaveBeenCalled();
+    expect(result.combos[0]?.status).toBe('existing');
+  });
+
+  it('fails when a combo includes something that is not a regular product', async () => {
+    const { prisma, transaction } = withCombos();
+    transaction.product.findMany.mockReset();
+    transaction.product.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'combo-1', name: 'Combo 1' },
+        { id: 'burger', name: 'Hamburguesa' },
+        { id: 'fries', name: 'Papas' },
+      ])
+      .mockResolvedValueOnce([{ id: 'burger' }]);
+    await expect(
+      new PrismaMenuImportRepository(prisma).importCategories(
+        scope,
+        categories,
+        [],
+        [],
+        [],
+        [combo],
+      ),
+    ).rejects.toMatchObject({ code: 'MENU_IMPORT_COMBO_INVALID', details: { comboIndex: 0 } });
+  });
+});

@@ -77,4 +77,11 @@ describe('invalidatePublicMenuAfterSuccess', () => {
     expect(isNonCatalogRequest('/api/v1/businesses/ordering-hours/public-menu')).toBe(false);
     expect(isNonCatalogRequest('/api/v1/businesses/business-1/orders/restaurant?x=1')).toBe(true);
   });
+
+  it('skips customers and their personal coupons, including the public checkout preview', () => {
+    expect(isNonCatalogRequest('/api/v1/businesses/business-1/customer-discount/preview')).toBe(true);
+    expect(isNonCatalogRequest('/api/v1/businesses/customers/customer-1/discounts')).toBe(true);
+    expect(isNonCatalogRequest('/api/v1/businesses/business-1/customers')).toBe(true);
+    expect(isNonCatalogRequest('/api/v1/businesses/business-1/discounts')).toBe(false);
+  });
 });

@@ -21,7 +21,12 @@ export abstract class MenuImportError extends Error {
   abstract readonly httpStatus: number;
   abstract readonly code: string;
   /** Información segura para el cliente (nunca mensajes de la base de datos). */
-  readonly details?: { issues?: MenuImportIssue[]; recipeIndex?: number; extraGroupIndex?: number };
+  readonly details?: {
+    issues?: MenuImportIssue[];
+    recipeIndex?: number;
+    extraGroupIndex?: number;
+    comboIndex?: number;
+  };
 
   protected constructor(message: string) {
     super(message);
@@ -108,6 +113,17 @@ export class MenuImportExtraGroupInvalidError extends MenuImportError {
   constructor(extraGroupIndex: number) {
     super('One of the extra groups could not be saved');
     this.details = { extraGroupIndex };
+  }
+}
+
+/** Un combo no se pudo armar (incluye un producto que no se envió, otro combo…). */
+export class MenuImportComboInvalidError extends MenuImportError {
+  readonly httpStatus = 400;
+  readonly code = 'MENU_IMPORT_COMBO_INVALID';
+  override readonly details: { comboIndex: number };
+  constructor(comboIndex: number) {
+    super('One of the combos could not be saved');
+    this.details = { comboIndex };
   }
 }
 

@@ -3,14 +3,25 @@ import type { MenuImportIssue } from '../../domain/errors/MenuImportErrors.js';
 import { MENU_IMPORT_LIMITS } from '../../domain/MenuDraft.js';
 import { RECIPE_SUGGESTION_RULES } from '../../domain/RecipeSuggestions.js';
 import { EXTRA_GROUP_LIMITS } from '../../domain/ExtraGroups.js';
+import { COMBO_LIMITS } from '../../domain/ComboSuggestions.js';
 
-export const MENU_SCAN_MAX_IMAGES = 4;
+export const MENU_SCAN_MAX_IMAGES = 7;
 export const MENU_SCAN_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 export const menuImportParamsSchema = z.object({
   businessId: z.string().trim().min(1),
   menuId: z.string().trim().min(1),
 });
+
+const productRefSchema = z
+  .object({
+    categoryIndex: z.number().int().min(0),
+    productIndex: z.number().int().min(0),
+  })
+  .strict();
+
+const refKey = (ref: { categoryIndex: number; productIndex: number }) =>
+  `${ref.categoryIndex}:${ref.productIndex}`;
 
 const priceSchema = z
   .number()
@@ -172,12 +183,105 @@ export const importMenuDraftSchema = z
       .max(EXTRA_GROUP_LIMITS.maxGroups)
       .optional()
       .default([]),
+    // Productos del payload que se guardan como combo, con los productos que incluyen.
+    combos: z
+      .array(
+        z
+          .object({
+            product: productRefSchema,
+            items: z
+              .array(
+                z
+                  .object({
+                    product: productRefSchema,
+                    quantity: z.number().int().min(1).max(COMBO_LIMITS.maxQuantity),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(COMBO_LIMITS.maxItemsPerCombo),
+            // Lo que el cliente elige: una opción por grupo, como en el editor de combos.
+            optionGroups: z
+              .array(
+                z
+                  .object({
+                    name: z.string().trim().min(1).max(COMBO_LIMITS.groupName),
+                    products: z
+                      .array(productRefSchema)
+                      .min(COMBO_LIMITS.minChoicesPerGroup)
+                      .max(COMBO_LIMITS.maxChoicesPerGroup),
+                  })
+                  .strict(),
+              )
+              .max(COMBO_LIMITS.maxOptionGroups)
+              .optional()
+              .default([]),
+          })
+          .strict()
+          .superRefine((combo, ctx) => {
+            const items = combo.items.map((item) => refKey(item.product));
+            if (new Set(items).size !== items.length)
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['items'],
+                message: 'Each product can appear only once in a combo',
+              });
+            const options = combo.optionGroups.flatMap((group) => group.products.map(refKey));
+            // Un producto no puede ser incluido y opción, ni repetirse en varios grupos.
+            if (new Set([...items, ...options]).size !== items.length + options.length)
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['optionGroups'],
+                message: 'A product can be included or an option, once per combo',
+              });
+            if ([...items, ...options].includes(refKey(combo.product)))
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['items'],
+                message: 'A combo cannot include itself',
+              });
+          }),
+      )
+      .max(MENU_IMPORT_LIMITS.maxProducts)
+      .optional()
+      .default([]),
   })
-  .strict();
+  .strict()
+  .superRefine((body, ctx) => {
+    // Un combo no puede incluir otro combo, y cada producto es combo una sola vez.
+    const combos = new Map<string, number>();
+    body.combos.forEach((combo, index) => {
+      const key = refKey(combo.product);
+      if (combos.has(key))
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['combos', index, 'product'],
+          message: 'A product can be one combo only',
+        });
+      combos.set(key, index);
+    });
+    body.combos.forEach((combo, index) => {
+      const products = [
+        ...combo.items.map((item) => item.product),
+        ...combo.optionGroups.flatMap((group) => group.products),
+      ];
+      if (products.some((product) => combos.has(refKey(product))))
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['combos', index, 'items'],
+          message: 'A combo cannot include another combo',
+        });
+    });
+  });
 
 /** Si todos los errores son de una receta, su posición (para decir cuál); si no, `null`. */
 export function recipeIssueIndex(issues: ZodIssue[]): number | null {
   return listIssueIndex(issues, 'recipes');
+}
+
+/** Si todos los errores son de un combo, su posición; si no, `null`. */
+export function comboIssueIndex(issues: ZodIssue[]): number | null {
+  return listIssueIndex(issues, 'combos');
 }
 
 /** Si todos los errores son de un grupo de extras, su posición; si no, `null`. */

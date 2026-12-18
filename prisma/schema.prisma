@@ -689,6 +689,8 @@ model Order {
   @@index([tableSessionId, status])
   @@index([dinerSessionId, status])
   @@index([tableId])
+  // Lista de clientes (conteo y totales por cliente) e historial de un cliente.
+  @@index([customerId])
 }
 
 // Opinión privada del cliente sobre su pedido (menú público): la deja desde el seguimiento,
@@ -917,6 +919,8 @@ model OrderItem {
 
   @@index([productId])
   @@index([discountId])
+  // Cargar los renglones de cada pedido (comanda, historial, detalle).
+  @@index([orderId])
 }
 
 enum DiscountType {
@@ -1004,6 +1008,8 @@ model OrderItemOption {
   globalOptionId  String?
 
   orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([orderItemId])
 }
 
 // Ingrediente de la receta del producto que el cliente pidió quitar ("Sin cebolla") en ESTE

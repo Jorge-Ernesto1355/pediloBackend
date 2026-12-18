@@ -69,6 +69,7 @@ import { packagingApplies, packagingFee, packagingUnitPrice } from '../../domain
 import { bestDiscountFor, priceWithDiscount } from '@/modules/Discount/domain/pricing.js';
 import {
   assertStockAvailable,
+  loadInventorySettings,
   consumeStockForOrder,
   returnStockForOrder,
 } from '@/modules/inventory/infrastructure/persistence/stockLedger.js';
@@ -81,6 +82,8 @@ import {
   orderCreateRetryDelayMs,
 } from './transientDbError.js';
 import { orderedIds } from './orderedIds.js';
+import { saveOrderCustomer } from './orderCustomer.js';
+import { nextOrderNumber } from './orderNumber.js';
 import { DeliveryDestinationInvalidError } from '@/modules/delivery/domain/errors/DeliveryErrors.js';
 import { loadDeliverySettings } from '@/modules/delivery/infrastructure/persistence/PrismaDeliverySettingsRepository.js';
 import { OFFER_TTL_MS } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -298,7 +301,7 @@ export class PrismaOrderRepository implements OrderRepository {
     // mesa, premios) sigue dentro de la transacción. Postgres lee con READ COMMITTED: dentro o
     // fuera de la transacción estas lecturas ven lo mismo.
     const now = new Date();
-    const [existing, business, products, menuDiscounts, customerBefore] = await Promise.all([
+    const [existing, business, products, menuDiscounts, inventorySettings] = await Promise.all([
       idempotencyKey
         ? this.prisma.order.findUnique({
             where: { businessId_idempotencyKey: { businessId, idempotencyKey } },
@@ -333,14 +336,9 @@ export class PrismaOrderRepository implements OrderRepository {
             include: { products: true, categories: true, menus: true },
           })
         : [],
-      // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
-      // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
-      input.customer.phone
-        ? this.prisma.customer.findUnique({
-            where: { businessId_phone: { businessId, phone: input.customer.phone } },
-            select: { id: true },
-          })
-        : null,
+      // Bloqueo por inventario (solo pedidos del menú público): la configuración se lee aquí,
+      // junto con lo demás, y no como una consulta más dentro de la transacción.
+      source === 'PUBLIC' ? loadInventorySettings(this.prisma, businessId) : null,
       authorize?.(),
     ]);
     if (existing) return this.replayCreated(existing, businessId, creatorTrackingToken);
@@ -551,6 +549,7 @@ export class PrismaOrderRepository implements OrderRepository {
                   (removed) => removed.ingredientId,
                 ),
               })),
+              inventorySettings ?? undefined,
             );
           const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);
           if (source === 'PUBLIC' && !input.acceptPriceChange) {
@@ -584,17 +583,13 @@ export class PrismaOrderRepository implements OrderRepository {
             input.fulfillmentType === 'DELIVERY'
               ? await quoteOrderDelivery(tx, businessId, source, input)
               : null;
-          const last = await tx.order.aggregate({
-            where: { businessId },
-            _max: { orderNumber: true },
-          });
+          const orderNumber = await nextOrderNumber(tx, businessId);
+          // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
+          // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
           const savedCustomer = input.customer.phone
-            ? await tx.customer.upsert({
-                where: {
-                  businessId_phone: { businessId, phone: input.customer.phone },
-                },
-                create: { businessId, name: input.customer.name, phone: input.customer.phone },
-                update: {},
+            ? await saveOrderCustomer(tx, businessId, {
+                name: input.customer.name,
+                phone: input.customer.phone,
               })
             : null;
           if (source === 'PUBLIC' && savedCustomer?.isDisabled) throw new CustomerDisabledError();
@@ -738,7 +733,7 @@ export class PrismaOrderRepository implements OrderRepository {
             data: {
               businessId,
               customerId: savedCustomer?.id,
-              orderNumber: (last._max.orderNumber ?? 0) + 1,
+              orderNumber,
               status: initialStatus,
               source,
               fulfillmentType: tableOrder ? 'DINE_IN' : (input.fulfillmentType ?? 'DINE_IN'),
@@ -827,7 +822,7 @@ export class PrismaOrderRepository implements OrderRepository {
           }
           // Cliente nuevo con programa activo: recibe su tarjeta y la llave para guardarla.
           let loyaltyCardToken: string | null = null;
-          if (source === 'PUBLIC' && savedCustomer && !customerBefore) {
+          if (source === 'PUBLIC' && savedCustomer?.created) {
             const program = await loadProgramRow(tx, businessId);
             if (program?.enabled) {
               const card = await ensureCardInTx(tx, businessId, savedCustomer.id);
@@ -1119,25 +1114,37 @@ export class PrismaOrderRepository implements OrderRepository {
 
   async statusCounts(ownerUserId: string, input: OrderStatusCountsDTO) {
     const where = await this.listWhere(ownerUserId, input);
-    const count = async (status: OrderStatus | undefined) => {
-      const scoped = status ? { ...where, status } : where;
-      if (!input.groupTables || !isGroupableStatus(status))
-        return this.prisma.order.count({ where: scoped });
-      // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
-      const [sessions, loose] = await Promise.all([
-        this.prisma.order.groupBy({
-          by: ['tableSessionId'],
-          where: { ...scoped, tableSessionId: { not: null } },
-        }),
-        this.prisma.order.count({ where: { ...scoped, tableSessionId: null } }),
-      ]);
-      return sessions.length + loose;
+    // Dos consultas agrupadas en lugar de una (o dos) por estado: pedidos por estado y, con mesas
+    // agrupadas, las cuentas de mesa de cada estado.
+    const [byStatus, tableGroups] = await Promise.all([
+      this.prisma.order.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      input.groupTables
+        ? this.prisma.order.groupBy({
+            by: ['status', 'tableSessionId'],
+            where: { ...where, tableSessionId: { not: null } },
+            _count: { _all: true },
+          })
+        : [],
+    ]);
+    const orders = new Map(byStatus.map((group) => [group.status, group._count._all]));
+    const totalOrders = byStatus.reduce((sum, group) => sum + group._count._all, 0);
+    // Con mesas agrupadas cuentan tarjetas: una por cuenta de mesa y una por pedido suelto.
+    const cards = (status: OrderStatus | undefined) => {
+      const groups = tableGroups.filter((group) => status === undefined || group.status === status);
+      const sessions = new Set(groups.map((group) => group.tableSessionId)).size;
+      const tableOrders = groups.reduce((sum, group) => sum + group._count._all, 0);
+      const ordersInStatus = status === undefined ? totalOrders : (orders.get(status) ?? 0);
+      return sessions + ordersInStatus - tableOrders;
     };
-    const entries = await Promise.all(
-      [...ORDER_STATUS_VALUES, undefined].map(
-        async (status) => [status ?? 'ALL', await count(status)] as const,
-      ),
-    );
+    const entries = [...ORDER_STATUS_VALUES, undefined].map((status) => {
+      const count =
+        input.groupTables && isGroupableStatus(status)
+          ? cards(status)
+          : status === undefined
+            ? totalOrders
+            : (orders.get(status) ?? 0);
+      return [status ?? 'ALL', count] as const;
+    });
     return Object.fromEntries(entries) as Record<OrderStatus | 'ALL', number>;
   }
 
@@ -1154,7 +1161,7 @@ export class PrismaOrderRepository implements OrderRepository {
       isGroupableStatus(input.status)
     )
       return this.listGroupedByTable(input, where);
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.order.findMany({
         where,
         // Cocina trabaja en orden de llegada: si hay más pedidos que el límite, primero los
@@ -1705,6 +1712,27 @@ export class PrismaOrderRepository implements OrderRepository {
         await tx.orderItem.deleteMany({
           where: { orderId, ...(retainedIds.length ? { id: { notIn: retainedIds } } : {}) },
         });
+        // Opciones e ingredientes quitados de los renglones que se conservan: se reemplazan en
+        // una sola pasada para todo el pedido (antes eran 2 a 4 consultas por renglón).
+        const retained = builtItems.flatMap((item) => (item.id ? [{ ...item, id: item.id }] : []));
+        if (retained.length) {
+          await tx.orderItemOption.deleteMany({ where: { orderItemId: { in: retainedIds } } });
+          const options = retained.flatMap((item) =>
+            item.options.map((option) => ({ orderItemId: item.id, ...option })),
+          );
+          if (options.length) await tx.orderItemOption.createMany({ data: options });
+          // Un renglón editado sin `removedIngredients` conserva los que ya tenía.
+          const withRemoved = retained.filter((item) => item.removedIngredients);
+          if (withRemoved.length) {
+            await tx.orderItemRemovedIngredient.deleteMany({
+              where: { orderItemId: { in: withRemoved.map((item) => item.id) } },
+            });
+            const removed = withRemoved.flatMap((item) =>
+              (item.removedIngredients ?? []).map((entry) => ({ orderItemId: item.id, ...entry })),
+            );
+            if (removed.length) await tx.orderItemRemovedIngredient.createMany({ data: removed });
+          }
+        }
         for (const item of builtItems) {
           const data = {
             productId: item.productId,
@@ -1724,19 +1752,6 @@ export class PrismaOrderRepository implements OrderRepository {
               where: { id: item.id },
               data: { ...data, ...(item.notes !== undefined ? { notes: item.notes } : {}) },
             });
-            await tx.orderItemOption.deleteMany({ where: { orderItemId: item.id } });
-            await tx.orderItemOption.createMany({
-              data: item.options.map((option) => ({ orderItemId: item.id!, ...option })),
-            });
-            if (item.removedIngredients) {
-              await tx.orderItemRemovedIngredient.deleteMany({ where: { orderItemId: item.id } });
-              await tx.orderItemRemovedIngredient.createMany({
-                data: item.removedIngredients.map((removed) => ({
-                  orderItemId: item.id!,
-                  ...removed,
-                })),
-              });
-            }
           } else {
             await tx.orderItem.create({
               data: {

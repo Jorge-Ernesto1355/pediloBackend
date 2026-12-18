@@ -181,7 +181,7 @@ export class PrismaProductRepository implements ProductRepository, ProductManage
   ): Promise<{ products: Product[]; total: number }> {
     await this.assertBusinessAccess(ownerUserId, filters.businessId);
     const where = buildProductWhere(filters);
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.product.findMany({
         where,
         orderBy: { [filters.sortBy]: filters.sortOrder },
@@ -197,7 +197,7 @@ export class PrismaProductRepository implements ProductRepository, ProductManage
   async stats(ownerUserId: string, businessId: string): Promise<ProductStatistics> {
     await this.assertBusinessAccess(ownerUserId, businessId);
     const [totalProducts, activeProducts, inactiveProducts, categories] =
-      await this.prisma.$transaction([
+      await Promise.all([
         this.prisma.product.count({ where: { businessId } }),
         this.prisma.product.count({ where: { businessId, isAvailable: true } }),
         this.prisma.product.count({ where: { businessId, isAvailable: false } }),
