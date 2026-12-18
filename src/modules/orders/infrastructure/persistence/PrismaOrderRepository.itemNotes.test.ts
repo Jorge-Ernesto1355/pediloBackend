@@ -63,6 +63,7 @@ describe('PrismaOrderRepository item notes', () => {
   it('stores the kitchen comment on the order line and returns it', async () => {
     const row = orderRow('semi dorado');
     const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
       inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: { findMany: vi.fn().mockResolvedValue([product()]) },

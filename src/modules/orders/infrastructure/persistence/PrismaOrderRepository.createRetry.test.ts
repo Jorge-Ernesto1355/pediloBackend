@@ -76,6 +76,7 @@ function dbError(code: string) {
 function createPrisma(failures: unknown[], existingByKey: ReturnType<typeof orderRow> | null = null) {
   const row = orderRow();
   const tx = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
     inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
     product: { findMany: vi.fn().mockResolvedValue([product()]) },

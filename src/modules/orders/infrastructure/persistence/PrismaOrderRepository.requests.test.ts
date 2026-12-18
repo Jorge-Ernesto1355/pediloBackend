@@ -34,6 +34,7 @@ function orderRow(overrides: Record<string, unknown> = {}) {
 
 function creationPrisma(row: ReturnType<typeof orderRow>) {
   const tx = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
     inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
     product: {

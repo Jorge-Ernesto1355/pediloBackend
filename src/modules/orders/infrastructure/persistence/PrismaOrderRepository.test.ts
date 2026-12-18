@@ -60,6 +60,7 @@ describe('PrismaOrderRepository customer identity', () => {
     };
     const sequence: string[] = [];
     const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
       inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {
@@ -160,6 +161,7 @@ describe('PrismaOrderRepository customer identity', () => {
       total: new Prisma.Decimal(90),
     };
     const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
       inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {
@@ -244,6 +246,7 @@ describe('PrismaOrderRepository customer identity', () => {
       total: new Prisma.Decimal(200),
     };
     const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       business: { findUnique: vi.fn().mockResolvedValue({ id: 'business-1' }) },
       inventorySettings: { findUnique: vi.fn().mockResolvedValue(null) },
       product: {

@@ -46,6 +46,7 @@ function deliveryRow(enabled = true) {
 function setup({ enabled = true } = {}) {
   const now = new Date('2026-11-22T18:00:00.000Z');
   const tx = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     business: {
       findUnique: vi.fn(async (args: { select?: { settings?: unknown } }) =>
         args.select?.settings ? deliveryRow(enabled) : { id: 'business-1' },

@@ -83,6 +83,7 @@ import {
 } from './transientDbError.js';
 import { orderedIds } from './orderedIds.js';
 import { saveOrderCustomer } from './orderCustomer.js';
+import { nextOrderNumber } from './orderNumber.js';
 import { DeliveryDestinationInvalidError } from '@/modules/delivery/domain/errors/DeliveryErrors.js';
 import { loadDeliverySettings } from '@/modules/delivery/infrastructure/persistence/PrismaDeliverySettingsRepository.js';
 import { OFFER_TTL_MS } from '@/modules/delivery/domain/deliveryTokens.js';
@@ -582,10 +583,7 @@ export class PrismaOrderRepository implements OrderRepository {
             input.fulfillmentType === 'DELIVERY'
               ? await quoteOrderDelivery(tx, businessId, source, input)
               : null;
-          const last = await tx.order.aggregate({
-            where: { businessId },
-            _max: { orderNumber: true },
-          });
+          const orderNumber = await nextOrderNumber(tx, businessId);
           // ¿El pedido crea un cliente NUEVO? Solo entonces se entrega la llave de su tarjeta:
           // nadie obtiene la tarjeta de otra persona escribiendo su teléfono.
           const savedCustomer = input.customer.phone
@@ -735,7 +733,7 @@ export class PrismaOrderRepository implements OrderRepository {
             data: {
               businessId,
               customerId: savedCustomer?.id,
-              orderNumber: (last._max.orderNumber ?? 0) + 1,
+              orderNumber,
               status: initialStatus,
               source,
               fulfillmentType: tableOrder ? 'DINE_IN' : (input.fulfillmentType ?? 'DINE_IN'),
